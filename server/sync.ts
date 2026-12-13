@@ -1,0 +1,65 @@
+import {z} from 'zod'
+import {sql} from './db.ts'
+import {key,pages,request,problem,profile,rating,submission,RemoteError,type Sub,type Problem} from './cf.ts'
+
+export async function enqueue(h:string,force=false){
+ return sql.begin(async tx=>{
+ await tx`select pg_advisory_xact_lock(74361)`
+ const [row]=await tx`select state,updated>now()-interval '15 minutes' fresh,requested>now()-interval '1 minute' recent from profiles where handle=${h}`
+ if(row&&(['queued','syncing'].includes(row.state)||row.recent||(!force&&row.fresh)))return true
+ const [q]=await tx`select count(*)::int n from profiles where state='queued'`
+ if(q.n>=24)return false
+ await tx`insert into profiles(handle,state) values(${h},'queued') on conflict(handle) do update set state='queued',requested=now(),error=null`
+ return true
+ })
+}
+function problems(list:Problem[]){
+ return [...new Map(list.map(p=>[key(p),{key:key(p),data:p}])).values()]
+}
+export async function persist(h:string,batch:Sub[],next:number){
+ const rows=[...new Map(batch.map(s=>[s.id,s])).values()]
+ await sql.begin(async tx=>{
+ if(rows.length){
+ await tx`insert into problems ${tx(problems(rows.map(s=>s.problem)),'key','data')} on conflict(key) do update set data=excluded.data where not problems.catalog`
+ await tx`insert into submissions ${tx(rows.map(s=>({handle:h,id:s.id,problem:key(s.problem),sent:new Date(s.creationTimeSeconds*1000),data:s})),'handle','id','problem','sent','data')} on conflict(handle,id) do update set data=excluded.data,problem=excluded.problem`
+ }
+ await tx`update profiles set progress=(select count(*) from submissions where handle=${h}),cursor_page=${next} where handle=${h}`
+ })
+}
+export async function runJob(fetchCF=request){
+ const [job]=await sql`update profiles set state='syncing' where handle=(select handle from profiles where state='queued' order by requested limit 1 for update skip locked) returning *,reconciled>now()-interval '7 days' incremental`
+ if(!job)return false
+ const h=job.handle as string
+ try{
+ const [info]=await fetchCF('user.info',{handles:h},profile.array().min(1))
+ await sql`update profiles set info=${sql.json(info)} where handle=${h}`
+ const changes=await fetchCF('user.rating',{handle:h},rating.array())
+ await sql.begin(async tx=>{
+ await tx`delete from ratings where handle=${h}`
+ if(changes.length){
+ await tx`insert into contests ${tx(changes.map(c=>({id:c.contestId,name:c.contestName})),'id','name')} on conflict(id) do update set name=excluded.name`
+ await tx`insert into ratings ${tx(changes.map(c=>({handle:h,contest:c.contestId,changed:new Date(c.ratingUpdateTimeSeconds*1000),data:c})),'handle','contest','changed','data')}`
+ }
+ })
+ const [anchor]=job.incremental&&job.cursor_page===1?await sql`select id from submissions where handle=${h} order by sent desc,id desc offset 99 limit 1`:[]
+ const cursor=await pages(job.cursor_page,from=>fetchCF('user.status',{handle:h,from:String(from),count:'500'},submission.array()),(batch,next)=>persist(h,batch,next),anchor?Number(anchor.id):undefined)
+ if(cursor)await sql`update profiles set state='queued',requested=now(),cursor_page=${cursor} where handle=${h}`
+ else await sql`update profiles set state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`
+ }catch(e){
+ await sql`update profiles set state='failed',error=${e instanceof RemoteError?e.message:'Unable to synchronize this profile.'} where handle=${h}`
+ }
+ return true
+}
+export async function catalog(){
+ const {problems:list}=await request('problemset.problems',{},z.object({problems:problem.array().min(1)}))
+ await sql.begin(async tx=>{
+ await tx`update problems set catalog=false where catalog`
+ for(let i=0;i<list.length;i+=2000){
+ await tx`insert into problems ${tx(problems(list.slice(i,i+2000)).map(p=>({...p,catalog:true})),'key','data','catalog')} on conflict(key) do update set data=excluded.data,catalog=true`
+ }
+ await tx`insert into catalog_sync values(true,now()) on conflict(singleton) do update set updated=now()`
+ })
+}
+export async function recover(){
+ await sql`update profiles set state='queued' where state='syncing'`
+}

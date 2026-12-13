@@ -1,0 +1,5 @@
+Base 750190a on v2-development verified identical to origin/main. Baseline build 5.36s / 688 KiB JS, lint 11 errors + 2 warnings, production audit 30 advisories. Moving from independent browser fetches to a single Node process and Postgres. Replacing unused Express, crypto and analytics packages. Initial schema in server/schema.sql. Next verify dependencies, migration and ingestion.
+
+Postgres healthy via Compose, pnpm install, migration and strict backend type check passed. server/cf.ts serializes requests, server/sync.ts saves overlapping batches and requeues long jobs. Live profile lookup and page writes succeeded. Next build analytics and routes.
+
+Live shashank2401 snapshot: 2209 submissions, 1054 accepted, 1012 distinct solved via SQL. Catalog 11585. Full pnpm audit clean after upgrading static and refreshing vulnerable transitive packages. server/analytics.ts and server/api.ts pass strict checking. Vitest initially exposed a fake-clock mismatch with timers/promises, switched the scheduler to mockable timers. Next connect the React client.
