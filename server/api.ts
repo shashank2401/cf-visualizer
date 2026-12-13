@@ -1,3 +1,4 @@
+import { settings } from "./workspace.ts";
 export let heartbeat = 0;
 export function beat() {
   heartbeat = Date.now();
@@ -99,6 +100,7 @@ async function overview(h: string, f = filters.parse({})) {
     status: s,
     ratings,
     events,
+    contestStats: contestStats(rows),
     stats: analyze(rows, s.info?.rating, undefined, f),
   };
 }
@@ -118,7 +120,7 @@ export async function app(serve = false, provider = google()) {
     },
   });
   await api.register(limit, { max: 180, timeWindow: "1 minute" });
-  api.setErrorHandler((e, _, reply) => {
+  api.setErrorHandler((e, req, reply) => {
     const code =
       e instanceof z.ZodError
         ? 400
@@ -127,11 +129,17 @@ export async function app(serve = false, provider = google()) {
           : 500;
     reply.code(code).send({
       error:
-        code === 400
-          ? "Invalid handle or filter."
-          : code === 429
-            ? "Too many requests. Please wait."
-            : "Request failed. Try again later.",
+        code === 413
+          ? "Request too large. Reduce the amount of data and retry."
+          : code === 400 && req.url.startsWith("/api/private/")
+            ? "Invalid account settings or training data. Check lengths and limits."
+            : code === 400 && req.url.endsWith("/practice")
+              ? "Check the practice settings and difficulty range."
+              : code === 400
+                ? "Invalid handle or filter."
+                : code === 429
+                  ? "Too many requests. Please wait."
+                  : "Request failed. Try again later.",
     });
   });
   await api.register(async (scoped) => auth(scoped, provider));
@@ -217,6 +225,52 @@ export async function app(serve = false, provider = google()) {
       };
     },
   );
+  api.post(
+    "/api/:h/practice",
+    {
+      bodyLimit: 16384,
+      config: { rateLimit: { max: 24, timeWindow: "1 minute" } },
+    },
+    async (req, reply) => {
+      const { h } = params.parse(req.params);
+      const { options, exposure, feedback } = z
+        .object({
+          options: settings,
+          exposure: z.array(z.string().max(24)).max(200),
+          feedback: z.number().min(-1).max(1),
+        })
+        .strict()
+        .parse(req.body);
+      const s = await status(h);
+      if (s.state !== "complete")
+        return reply.code(409).send({ error: "Wait for complete history." });
+      const catalog = await sql`select data from problems where catalog`;
+      return {
+        catalog: catalog.length,
+        items: recommend(
+          await history(h),
+          catalog.map((r) => r.data as Problem),
+          s.info?.rating,
+          options.mode,
+          undefined,
+          options,
+          exposure,
+          feedback,
+        ),
+      };
+    },
+  );
+  api.get("/api/:h/acceptances", async (req) => {
+    const { h } = params.parse(req.params);
+    const rows =
+      await sql`select problem,min(extract(epoch from sent))::float8 first,max(extract(epoch from sent))::float8 latest from submissions where handle=${h} and data->>'verdict'='OK' group by problem`;
+    return Object.fromEntries(
+      rows.map((r) => [
+        JSON.parse(r.problem).join("/"),
+        [r.first * 1000, r.latest * 1000],
+      ]),
+    );
+  });
   if (serve) {
     await api.register(assets, { root: resolve("dist") });
     api.setNotFoundHandler((req, reply) =>
@@ -226,4 +280,35 @@ export async function app(serve = false, provider = google()) {
     );
   }
   return api;
+}
+
+function contestStats(rows: Sub[]) {
+  const grouped = new Map<number, Sub[]>();
+  for (const r of rows) {
+    const id = r.problem.contestId;
+    if (!id || !["VIRTUAL", "CONTESTANT"].includes(r.author.participantType))
+      continue;
+    if (!grouped.has(id)) grouped.set(id, []);
+    grouped.get(id)!.push(r);
+  }
+  return Object.fromEntries(
+    [...grouped].map(([id, list]) => {
+      const ac = list.filter((s) => s.verdict === "OK");
+      const times = ac.flatMap((s) =>
+        s.relativeTimeSeconds != null && s.relativeTimeSeconds < 2147483647
+          ? [s.relativeTimeSeconds]
+          : [],
+      );
+      return [
+        id,
+        {
+          modes: [...new Set(list.map((s) => s.author.participantType))],
+          solved: new Set(ac.map((s) => s.problem.index)).size,
+          total: list.length,
+          ok: ac.length,
+          first: times.length ? Math.min(...times) : null,
+        },
+      ];
+    }),
+  );
 }

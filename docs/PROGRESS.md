@@ -19,3 +19,6 @@ Phase 9 and verification completed for the first integrated release. Added expli
 
 ## Iteration 2 · foundation
 Started clean at d1c90a1. Added IANA dates, lifetime-first windows, three streaks, optional signed Google OIDC flow, private account and workspace migrations and staged refreshes. PostgreSQL migration and 14 Vitest tests passed including two accounts, invalid signed-token claims, process termination during a transaction, checkpoint recovery, queue capacity and stale snapshot preservation. No live Google credentials. Next integrate the account and training UI, contest analysis and analytics controls.
+
+## Iteration 2 · practice and interface
+Connected account settings, guest import, journal and structured sessions to the private API. Added session feedback and time budgets, hidden topic evidence, three calendar streaks, skill drill-downs, contest timelines and filters. Verified 18 Vitest tests. Inspected Chromium screenshots with real public data at 1360, 820 and 390 pixels. The page widths matched each viewport. Captured the new views alongside the original screenshots. Fixed the untimed acceptance display and added a loopback-only test provider for browser checks. Final validation and operational notes follow separately.

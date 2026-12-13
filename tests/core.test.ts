@@ -184,3 +184,98 @@ it("uses civil dates for UTC+3, IST and both DST boundaries", () => {
     ).toBe(2);
   }
 });
+it("honors fresh, topic and difficulty constraints and adapts to exposure", () => {
+  const pool = Array.from({ length: 9 }, (_, i) => ({
+    ...sample(i + 1).problem,
+    rating: 1300 + 100 * i,
+  }));
+  const o = {
+    mode: "Balanced" as const,
+    target: 1800,
+    min: 1400,
+    max: 2000,
+    minutes: 80,
+    count: 4,
+    topic: "dp",
+    fresh: true,
+  };
+  const rows = [{ ...sample(4), verdict: "WRONG_ANSWER" }];
+  const plan = recommend(rows, pool, 1650, o.mode, undefined, o);
+  expect(plan).toHaveLength(4);
+  expect(
+    plan.every(
+      (x) => x.p.contestId !== 4 && x.p.rating! >= 1400 && x.p.rating! <= 2000,
+    ),
+  ).toBe(true);
+  expect(plan[0].aim).toBeLessThan(plan[3].aim);
+  expect(
+    recommend(rows, pool, 1650, o.mode, undefined, { ...o, topic: "geometry" }),
+  ).toHaveLength(0);
+  expect(
+    recommend(rows, pool, 1650, o.mode, undefined, o, [
+      plan[0].p.contestId + "/A",
+    ])[0].p,
+  ).not.toEqual(plan[0].p);
+  expect(
+    recommend(rows, pool, 1650, o.mode, undefined, o, [], 1)[0].aim,
+  ).toBeGreaterThan(plan[0].aim);
+});
+it("separates virtual runs by inferred start and orders first AC gaps", () => {
+  const v = {
+    ...sample(1),
+    author: { participantType: "VIRTUAL" },
+    creationTimeSeconds: 500,
+    relativeTimeSeconds: 100,
+  };
+  const g = forensic([
+    v,
+    { ...v, id: 2, creationTimeSeconds: 900 },
+    {
+      ...v,
+      id: 3,
+      problem: { ...v.problem, index: "B" },
+      creationTimeSeconds: 620,
+      relativeTimeSeconds: 220,
+    },
+  ]);
+  expect(g.map((x) => x.accepted)).toEqual([[100, 220], [100]]);
+});
+it("keeps an untimed acceptance without interpreting the sentinel as elapsed time", () => {
+  const [run] = forensic([
+    {
+      ...sample(1),
+      author: { participantType: "CONTESTANT" },
+      relativeTimeSeconds: 2147483647,
+    },
+  ]);
+  expect(run.accepted).toEqual([]);
+  expect(run.problems[0]).toMatchObject({
+    solved: true,
+    seconds: undefined,
+    upsolved: false,
+  });
+});
+it("respects HTTP Retry-After across a timeout and bounds retries", async () => {
+  vi.useFakeTimers();
+  try {
+    const calls: number[] = [];
+    const get = client(async () => {
+      calls.push(Date.now());
+      if (calls.length === 1)
+        return new Response(null, {
+          status: 429,
+          headers: { "Retry-After": "8" },
+        });
+      throw new DOMException("timeout", "TimeoutError");
+    });
+    const failure = expect(
+      get("user.info", { handles: "demo" }, profile),
+    ).rejects.toThrow("temporarily unavailable");
+    await vi.runAllTimersAsync();
+    await failure;
+    expect(calls).toHaveLength(3);
+    expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(8000);
+  } finally {
+    vi.useRealTimers();
+  }
+});

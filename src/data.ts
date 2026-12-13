@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import type { Status } from "../server/api";
-export async function load<T>(path: string, method = "GET"): Promise<T> {
-  const res = await fetch("/api/" + path, { method });
+export async function load<T>(path: string, method = "GET",signal?:AbortSignal): Promise<T> {
+  const res = await fetch("/api/" + path, { method,signal });
   if (!res.ok) throw Error((await res.json()).error || "Request failed");
   return res.json();
 }
 export function useData<T>(path: string, version = "", enabled = true) {
   return useQuery({
     queryKey: [path, version],
-    queryFn: () => load<T>(path),
+    queryFn: ({signal}) => load<T>(path,"GET",signal),
     enabled,
   });
 }

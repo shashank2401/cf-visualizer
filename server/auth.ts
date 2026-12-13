@@ -147,8 +147,11 @@ export async function auth(api: FastifyInstance, provider = google()) {
         const who = await session(req);
         if (!who) return reply.code(401).send({ error: "Sign in again." });
         if (
-          req.method !== "GET" &&
-          (req.headers.origin !== origin || req.headers["x-csrf"] !== who.csrf)
+          (req.headers["x-csrf"] !== undefined &&
+            req.headers["x-csrf"] !== who.csrf) ||
+          (req.method !== "GET" &&
+            (req.headers.origin !== origin ||
+              req.headers["x-csrf"] !== who.csrf))
         )
           return reply
             .code(403)
@@ -224,12 +227,10 @@ export async function auth(api: FastifyInstance, provider = google()) {
           });
           return (
             result ??
-            reply
-              .code(409)
-              .send({
-                error:
-                  "Workspace changed on another device. Reload before saving.",
-              })
+            reply.code(409).send({
+              error:
+                "Workspace changed on another device. Reload before saving.",
+            })
           );
         },
       );

@@ -1,5 +1,6 @@
 import {
   AreaChart,
+  ReferenceArea,
   Area,
   ResponsiveContainer,
   CartesianGrid,
@@ -10,8 +11,9 @@ import {
   Bar,
 } from "recharts";
 import type { Overview } from "../server/api";
-import { date } from "./data";
+import { calendar } from "./calendar";
 export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
+  const date = calendar(d.stats.zone);
   const points = new Map<number, Record<string, number>>();
   for (const [i, o] of [d, peer].entries())
     for (const r of o?.ratings ?? []) {
@@ -48,6 +50,24 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
               data={ratings}
               margin={{ top: 12, right: 12, left: -12 }}
             >
+              {[
+                [0, 1200, "#89949a"],
+                [1200, 1400, "#32b875"],
+                [1400, 1600, "#21bbc2"],
+                [1600, 1900, "#4774f6"],
+                [1900, 2100, "#ab50d3"],
+                [2100, 2400, "#f4a932"],
+                [2400, 5000, "#e64542"],
+              ].map(([lo, hi, color]) => (
+                <ReferenceArea
+                  key={lo}
+                  y1={Number(lo)}
+                  y2={Number(hi)}
+                  fill={String(color)}
+                  fillOpacity={0.1}
+                  ifOverflow="hidden"
+                />
+              ))}
               <defs>
                 <linearGradient id="rating" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#12ac91" stopOpacity={0.25} />

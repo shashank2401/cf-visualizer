@@ -20,6 +20,8 @@ const sub: Sub = {
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/**", (route) => {
     const [, , h, action] = new URL(route.request().url()).pathname.split("/");
+    if (h === "auth")
+      return route.fulfill({ json: { enabled: false, user: null } });
     const status = {
       state: "complete",
       info: { handle: h },
@@ -60,6 +62,7 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await page.locator("nav").getByText("contests").click();
   await expect(page.getByText(/1 failed/)).toBeVisible();
   await page.locator("nav").getByText("practice").click();
+  await page.getByText("Generate session").click();
   await page.getByText("+ Save").click();
   await page.locator("nav").getByText("revision").click();
   await page.getByLabel("Mistake journal").fill("Check bounds");
@@ -97,4 +100,24 @@ test("queued and failed sync", async ({ page }) => {
   await page.goto("/u/sample");
   await expect(page.getByText(/queued/)).toBeVisible();
   await expect(page.getByText(/Handle not found/)).toBeVisible();
+});
+test("uses date boundaries, hides tags and resumes training", async ({
+  page,
+}) => {
+  await page.goto("/u/sample");
+  await page.getByLabel("Timezone").selectOption("Asia/Kolkata");
+  await page.getByLabel("From", { exact: true }).fill("2024-01-01");
+  await page.getByLabel("To", { exact: true }).fill("2024-01-31");
+  await expect(page.getByText(/Inclusive dates in Asia/)).toBeVisible();
+  await page.locator("nav").getByText("practice").click();
+  await page.getByText("Generate session").click();
+  await expect(page.getByText("math", { exact: false })).toHaveCount(0);
+  await page.getByText("Reveal tags & evidence").click();
+  await expect(page.getByText(/math ·/)).toBeVisible();
+  await page.getByText("Save session").click();
+  await page.getByText("Start practice").click();
+  await page.reload();
+  await page.getByText("Mark solved").click();
+  await page.getByText("Finish session").click();
+  await expect(page.getByText("1 / 1 complete")).toBeVisible();
 });

@@ -1,4 +1,12 @@
-import { lazy, Suspense, useState, useSyncExternalStore } from "react";
+import { Clock, Zone } from "./Account";
+import { calendar, shift } from "./calendar";
+import {
+  lazy,
+  Suspense,
+  useState,
+  useContext,
+  useSyncExternalStore,
+} from "react";
 import {
   Activity,
   BookOpen,
@@ -12,7 +20,7 @@ import type { peers } from "../server/peers";
 import type { Overview, Status } from "../server/api";
 import type { Problem, Sub, Rating } from "../server/cf";
 import type { forensic } from "../server/analytics";
-import { useData, num, date, useProfile } from "./data";
+import { useData, num, useProfile } from "./data";
 const Charts = lazy(() => import("./Charts"));
 const Training = lazy(() => import("./Training"));
 const tabs = [
@@ -43,19 +51,22 @@ export default function Dashboard({
     ? "compare"
     : (tabs.find(([name]) => name === parts[3])?.[0] ?? "overview");
   const other = duel ? parts[3] : parts[4];
+  const [zone, setZone] = useState(useContext(Clock));
+  const [until, setUntil] = useState("");
   const [since, setSince] = useState("");
   const [min, setMin] = useState("");
   const filter = ["overview", "skills", "submissions"].includes(tab);
-  const params = new URLSearchParams({ since, min });
+  const params = new URLSearchParams({ since, min, zone, until });
+  if (!until) params.delete("until");
   if (!since) params.delete("since");
   if (!min) params.delete("min");
   const version = [status.state, status.progress, status.updated].join("/");
   const { data, error } = useData<Overview>(
-    h + "/overview?" + (filter ? params : ""),
+    h + "/overview?" + (filter ? params : new URLSearchParams({ zone })),
     version,
   );
   return (
-    <>
+    <Clock.Provider value={zone}>
       <nav>
         {tabs.map(([name, Icon]) => (
           <a
@@ -87,35 +98,74 @@ export default function Dashboard({
       </nav>
       <div className="title">
         <h2>{tab}</h2>
-        {filter && (
-          <div className="filters">
-            <label>
-              From{" "}
-              <input
-                type="date"
-                value={since}
-                onChange={(e) => setSince(e.target.value)}
-              />
-            </label>
-            <select
-              aria-label="Minimum difficulty"
-              value={min}
-              onChange={(e) => setMin(e.target.value)}
-            >
-              <option value="">All difficulties</option>
-              {Array.from({ length: 15 }, (_, i) => 800 + i * 200).map((n) => (
-                <option key={n} value={n}>
-                  {n}+
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="filters">
+          <Zone
+            value={zone}
+            set={(z) => {
+              setZone(z);
+              localStorage.setItem("cf-zone", z);
+            }}
+          />
+          {filter && (
+            <>
+              <label>
+                From{" "}
+                <input
+                  type="date"
+                  value={since}
+                  onChange={(e) => setSince(e.target.value)}
+                />
+              </label>
+              <label>
+                To{" "}
+                <input
+                  type="date"
+                  min={since}
+                  value={until}
+                  onChange={(e) => setUntil(e.target.value)}
+                />
+              </label>
+              <select
+                aria-label="Minimum difficulty"
+                value={min}
+                onChange={(e) => setMin(e.target.value)}
+              >
+                <option value="">All difficulties</option>
+                {Array.from({ length: 15 }, (_, i) => 800 + i * 200).map(
+                  (n) => (
+                    <option key={n} value={n}>
+                      {n}+
+                    </option>
+                  ),
+                )}
+              </select>
+              {(since || until || min) && (
+                <button
+                  onClick={() => {
+                    setSince("");
+                    setUntil("");
+                    setMin("");
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </div>
-      {filter && (min || since) && (
+      <div className="coverage">
+        <b>
+          Public API ·{" "}
+          {status.state === "complete" ? "history synced" : status.state}
+        </b>{" "}
+        Codeforces may show additional activity. Restricted or unavailable
+        submissions can change counts and streaks.
+      </div>
+      {filter && (min || since || until) && (
         <p>
-          Problem statistics use only matching submissions. Ratings and contests
-          remain all-time.
+          Inclusive dates in {zone}. First attempts and new solves use the
+          earliest public record across all dates. Ratings remain all-time.
         </p>
       )}
       <Suspense fallback={<div className="skeleton" />}>
@@ -127,6 +177,7 @@ export default function Dashboard({
           <Contests d={data} h={h} version={version} />
         ) : tab === "submissions" ? (
           <History
+            stats={data.stats}
             key={String(params)}
             prefix={h + "/submissions?" + params}
             version={version}
@@ -141,10 +192,10 @@ export default function Dashboard({
             ready={status.state === "complete"}
           />
         ) : (
-          <Summary d={data} />
+          <Summary d={data} until={until} h={h} />
         )}
       </Suspense>
-    </>
+    </Clock.Provider>
   );
 }
 export function Wait({ error }: { error: Error | null }) {
@@ -162,6 +213,8 @@ export function Link({ p }: { p: Problem }) {
   return p.contestId ? (
     <a
       className="accent"
+      target="_blank"
+      rel="noopener noreferrer"
       href={
         "https://codeforces.com/" +
         (p.contestId >= 100000 ? "gym/" : "contest/") +
@@ -200,16 +253,17 @@ function Bars({
     </article>
   );
 }
-function Summary({ d }: { d: Overview }) {
+function Summary({ d, until, h }: { d: Overview; until: string; h: string }) {
   const a = d.stats,
     i = d.status.info,
     r = d.ratings;
   const ranks = r.map((x) => x.rank);
   const months = Object.entries(a.monthly).sort().reverse();
-  const today = Math.floor(Date.now() / 86400000);
-  const days = Array.from({ length: 364 }, (_, j) =>
-    date((today - 363 + j) * 86400),
-  );
+  const date = calendar(a.zone);
+  const end = until || date(Date.now() / 1000);
+  const days = Array.from({ length: 364 }, (_, i) => shift(end, i - 363));
+  const weak = a.skills.find((t) => t.score != null && t.score <= -3);
+  const latest = r.at(-1);
   return (
     <>
       <div className="metrics">
@@ -226,14 +280,22 @@ function Summary({ d }: { d: Overview }) {
           ],
           ["Submissions", num(a.total), num(a.accepted) + " accepted"],
           [
-            "First try",
-            a.attempted ? Math.round((100 * a.first) / a.attempted) + "%" : "—",
-            num(a.first) + " of " + num(a.attempted) + " attempted",
+            "First try · lifetime",
+            a.lifetimeAttempted
+              ? Math.round((100 * a.lifetimeFirst) / a.lifetimeAttempted) + "%"
+              : "—",
+            num(a.lifetimeFirst) +
+              " of " +
+              num(a.lifetimeAttempted) +
+              " attempted",
           ],
           [
-            "Solve streak",
-            a.solveStreak.current + " days",
-            "Best " + a.solveStreak.longest + " days",
+            "Latest rating change",
+            latest
+              ? (latest.newRating > latest.oldRating ? "+" : "") +
+                (latest.newRating - latest.oldRating)
+              : "—",
+            r.length + " rated contests",
           ],
         ].map(([label, value, note]) => (
           <article key={label}>
@@ -243,10 +305,49 @@ function Summary({ d }: { d: Overview }) {
           </article>
         ))}
       </div>
+      <div className="insight">
+        <div>
+          <div className="eyebrow">NEXT PRACTICE</div>
+          <h3>{weak ? "Revisit " + weak.tag : "Build a balanced session"}</h3>
+          <span>
+            {weak
+              ? weak.n -
+                weak.wins +
+                " of " +
+                weak.n +
+                " rated attempts unresolved · below the difficulty reference."
+              : a.median
+                ? "Median new solve " +
+                  a.median +
+                  ". Use recent results and your time budget to choose a range."
+                : "Limited rated evidence. Begin with a short exploratory set."}
+          </span>
+        </div>
+        <a
+          className="primary action"
+          href={
+            "/u/" +
+            h +
+            "/practice" +
+            (weak ? "?topic=" + encodeURIComponent(weak.tag) : "")
+          }
+        >
+          Plan session →
+        </a>
+      </div>
+      <p>
+        Selected history · {a.attempted} distinct attempted ·{" "}
+        {a.acceptedProblems} accepted · {a.solved} newly solved · {a.first}{" "}
+        first-try successes among {a.started} first attempts. Lifetime ·{" "}
+        {a.lifetimeSolved} unique solves.
+      </p>
       <Charts d={d} />
       <article>
         <h3>
-          Submission activity <small>Last 52 weeks · UTC</small>
+          Submission activity{" "}
+          <small>
+            52 weeks ending {end} · {a.zone}
+          </small>
         </h3>
         <div className="scroll">
           <div className="heat">
@@ -272,9 +373,44 @@ function Summary({ d }: { d: Overview }) {
           </div>
         </div>
         <p>
-          Current streak {a.streak.current} days · Best {a.streak.longest} days
-          · {Object.keys(a.activity).length} active days across selection
+          {Object.keys(a.activity).length} active dates in selection. Days are
+          inclusive. Pending today preserves yesterday’s run until local
+          midnight.
         </p>
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Streak · {a.zone}</th>
+                <th>Current</th>
+                <th>Current dates</th>
+                <th>Best</th>
+                <th>Best dates</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ["Activity · any submission", a.streak],
+                ["Acceptance · any OK", a.acceptStreak],
+                ["New problem · first OK", a.solveStreak],
+              ].map((pair) => {
+                const label = String(pair[0]),
+                  s = pair[1] as typeof a.streak;
+                return (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td>
+                      {s.current} · {s.state}
+                    </td>
+                    <td>{s.current ? s.start + " → " + s.end : "—"}</td>
+                    <td>{s.longest} days</td>
+                    <td>{s.longest ? s.bestStart + " → " + s.bestEnd : "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </article>
       <div className="columns">
         <Bars title="Topics · unique solves" values={a.tags} />
@@ -346,89 +482,107 @@ function Summary({ d }: { d: Overview }) {
   );
 }
 function Skills({ a, h }: { a: Overview["stats"]; h: string }) {
-  const weak = a.skills.find((s) => s.score !== null && s.score < 0);
+  const [search, filter] = useState(""),
+    [order, sort] = useState("Index");
+  const list = a.skills.filter((s) => s.tag.includes(search.toLowerCase()));
+  if (order === "Exposure") list.sort((x, y) => y.n - x.n);
+  if (order === "Unresolved") list.sort((x, y) => y.n - y.wins - x.n + x.wins);
   return (
     <article>
-      <h3>
-        {weak
-          ? "Review " + weak.tag + " · " + (weak.n - weak.wins) + " unsolved"
-          : "Topic evidence"}
-      </h3>
+      <h3>Difficulty-adjusted evidence</h3>
       <p>
-        Median solved difficulty {a.median ?? "—"} · Model baseline {a.base}.
-        Negative scores indicate outcomes below the difficulty baseline. Low
-        evidence topics are unscored.
+        Baseline {a.base} · The index compares outcomes to an expected result at
+        each difficulty. Low evidence means fewer than three weighted
+        observations. Choose a topic to inspect it.
       </p>
       <details>
-        <summary>How to read the index</summary>
+        <summary>Read the model</summary>
         <p>
-          Each rated problem gets 0.8 for solving plus 0.2 for first try. We
-          subtract the expected result at its difficulty, split weight across
-          tags, discount older attempts and shrink toward zero. This is an
-          index, not a probability. You choose what to attempt and editorial use
-          is unknown.
+          A first-try solve earns 1, a later solve 0.8. We subtract a difficulty
+          reference, split each observation across tags, discount older attempts
+          and add eight neutral observations. Results reflect selected attempts
+          and unknown editorial use. Scores are index points, not probabilities.
         </p>
       </details>
-      <p>
-        <a className="accent" href={"/u/" + h + "/practice"}>
-          Build a practice set →
-        </a>
-      </p>
-      {!a.skills.length ? (
-        "No rated attempts yet."
-      ) : (
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                {[
-                  "Topic",
-                  "Index",
-                  "Solved / tried",
-                  "First try",
-                  "Official starts",
-                  "Last 90d",
-                  "Earlier",
-                ].map((t) => (
-                  <th key={t}>{t}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {a.skills.map((s) => (
-                <tr key={s.tag}>
-                  <td>{s.tag}</td>
-                  <td className={(s.score ?? 0) < 0 ? "loss" : "accent"}>
-                    {s.score ?? "Low evidence"}
-                  </td>
-                  <td>
-                    {s.wins} / {s.n}
-                  </td>
-                  <td>{s.first}</td>
-                  <td>{s.official}</td>
-                  <td>
-                    {s.recentWins} / {s.recent}
-                  </td>
-                  <td>
-                    {s.wins - s.recentWins} / {s.n - s.recent}
-                  </td>
-                </tr>
+      <div className="filters">
+        <input
+          aria-label="Find topic"
+          placeholder="Filter topics"
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+        />
+        <select
+          aria-label="Sort topics"
+          value={order}
+          onChange={(e) => sort(e.target.value)}
+        >
+          <option>Index</option>
+          <option>Exposure</option>
+          <option>Unresolved</option>
+        </select>
+      </div>
+      {!list.length && <p>No matching rated evidence.</p>}
+      {list.map((t) => {
+        const level =
+          t.score == null
+            ? "Low evidence"
+            : t.score <= -3
+              ? "Below reference"
+              : t.score >= 3
+                ? "Above reference"
+                : "Near reference";
+        const old = t.n - t.recent;
+        return (
+          <details className="topic" key={t.tag}>
+            <summary>
+              <b>{t.tag}</b>
+              <span className={level === "Below reference" ? "loss" : "accent"}>
+                {level}
+              </span>
+              <span>{t.score ?? "—"} pts</span>
+              <span>
+                {t.wins} / {t.n} solved
+              </span>
+              <meter aria-label={t.tag + " solved"} max={t.n} value={t.wins} />
+            </summary>
+            <p>
+              Weighted observations {t.weight.toFixed(1)} · First try {t.first}{" "}
+              · Mean difficulty attempted {Math.round(t.sum / t.n)} / solved{" "}
+              {t.wins ? Math.round(t.winSum / t.wins) : "—"}
+            </p>
+            <p>
+              Official {t.officialWins}/{t.official} · Practice {t.practiceWins}
+              /{t.practice} · First seen last 90 days {t.recentWins}/{t.recent}{" "}
+              · Earlier {t.wins - t.recentWins}/{old}
+            </p>
+            <div className="filters">
+              {Object.entries(t.bands).map(([k, v]) => (
+                <span className="chip" key={k}>
+                  {k}–{+k + 399} · {v.wins}/{v.n} solved
+                </span>
               ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+            </div>
+            <a
+              className="accent"
+              href={"/u/" + h + "/practice?topic=" + encodeURIComponent(t.tag)}
+            >
+              {t.score == null ? "Explore" : "Practice"} {t.tag} →
+            </a>
+          </details>
+        );
+      })}
     </article>
   );
 }
 function Rows({ rows }: { rows: Sub[] }) {
+  const zone = useContext(Clock);
   return (
     <div className="scroll">
       <table>
         <thead>
           <tr>
             {[
-              "Submitted UTC",
+              "Submitted · " + zone,
               "Problem",
               "Difficulty",
               "Verdict",
@@ -443,10 +597,10 @@ function Rows({ rows }: { rows: Sub[] }) {
           {rows.map((s) => (
             <tr key={s.id}>
               <td>
-                {new Date(s.creationTimeSeconds * 1000)
-                  .toISOString()
-                  .replace("T", " ")
-                  .slice(0, 19)}
+                {new Date(s.creationTimeSeconds * 1000).toLocaleString(
+                  "sv-SE",
+                  { timeZone: zone },
+                )}
               </td>
               <td>
                 <Link p={s.problem} />
@@ -464,11 +618,26 @@ function Rows({ rows }: { rows: Sub[] }) {
     </div>
   );
 }
-function History({ prefix, version }: { prefix: string; version: string }) {
+function History({
+  prefix,
+  version,
+  stats,
+}: {
+  prefix: string;
+  version: string;
+  stats: Overview["stats"];
+}) {
+  const [extra, change] = useState<Record<string, string>>({});
   const [q, search] = useState(""),
     [page, set] = useState(1);
   const { data, error } = useData<{ rows: Sub[]; more: boolean }>(
-    prefix + "&page=" + page + "&q=" + encodeURIComponent(q),
+    prefix +
+      "&" +
+      new URLSearchParams(extra) +
+      "&page=" +
+      page +
+      "&q=" +
+      encodeURIComponent(q),
     version,
   );
   return (
@@ -486,6 +655,28 @@ function History({ prefix, version }: { prefix: string; version: string }) {
           placeholder="Problem, tag, language or verdict"
           maxLength={80}
         />
+        {Object.entries({
+          verdict: stats.verdicts,
+          language: stats.languages,
+          mode: stats.modes,
+        }).map(([k, v]) => (
+          <select
+            key={k}
+            aria-label={k}
+            value={extra[k] ?? ""}
+            onChange={(e) => {
+              change({ ...extra, [k]: e.target.value });
+              set(1);
+            }}
+          >
+            <option value="">All · {k}</option>
+            {Object.keys(v)
+              .sort()
+              .map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+          </select>
+        ))}
         <button>Search</button>
       </form>
       {!data ? (
@@ -514,9 +705,22 @@ function Contests({
   h: string;
   version: string;
 }) {
+  const zone = useContext(Clock);
+  const date = calendar(zone);
+  const [term, find] = useState(""),
+    [mode, filter] = useState("");
+  const [focus, highlight] = useState<number>();
   const ratings = new Map(d.ratings.map((r) => [r.contestId, r]));
   const ids = [...new Set([...ratings.keys()].reverse().concat(d.events))];
-  const [id, select] = useState(ids[0]);
+  const matching = ids.filter(
+    (i) =>
+      (!mode || d.contestStats?.[i]?.modes.includes(mode)) &&
+      (i + " " + (ratings.get(i)?.contestName ?? ""))
+        .toLowerCase()
+        .includes(term.toLowerCase()),
+  );
+  const [chosen, select] = useState<number>();
+  const id = matching.find((i) => i === chosen) ?? matching[0];
   const { data, error } = useData<ReturnType<typeof forensic>>(
     h + "/contest/" + id,
     version,
@@ -526,31 +730,104 @@ function Contests({
   const r = ratings.get(id);
   return (
     <article>
-      <select
-        aria-label="Contest"
-        value={id}
-        onChange={(e) => select(+e.target.value)}
-      >
-        {ids.map((i) => (
-          <option key={i} value={i}>
-            {ratings.get(i)?.contestName ?? "Contest " + i}
-            {ratings.has(i) ? " · #" + ratings.get(i)?.rank : ""}
-          </option>
-        ))}
-      </select>
+      <div className="filters">
+        <input
+          placeholder="Find contest by name or ID"
+          aria-label="Find contest"
+          value={term}
+          onChange={(e) => find(e.target.value)}
+        />
+        <select
+          aria-label="Participation"
+          value={mode}
+          onChange={(e) => filter(e.target.value)}
+        >
+          <option value="">All modes</option>
+          <option>CONTESTANT</option>
+          <option>VIRTUAL</option>
+        </select>
+        <select
+          aria-label="Contest"
+          value={id ?? ""}
+          onChange={(e) => select(+e.target.value)}
+        >
+          {matching.map((i) => (
+            <option key={i} value={i}>
+              {ratings.get(i)?.contestName ?? "Contest " + i} ·{" "}
+              {d.contestStats?.[i]?.solved ?? 0} solved{" "}
+              {ratings.has(i) ? " · #" + ratings.get(i)?.rank : ""}
+            </option>
+          ))}
+        </select>
+      </div>
+      {!matching.length ? (
+        <p>No matching contests.</p>
+      ) : (
+        <details>
+          <summary>
+            Compare recent participation · {matching.length} contests
+          </summary>
+          <div className="scroll limited">
+            <table>
+              <thead>
+                <tr>
+                  {[
+                    "Contest",
+                    "Participation",
+                    "First AC",
+                    "Accepted / sent",
+                    "Solved",
+                    "Rating Δ",
+                  ].map((x) => (
+                    <th key={x}>{x}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {matching.map((i) => {
+                  const s = d.contestStats?.[i],
+                    c = ratings.get(i);
+                  return (
+                    <tr key={i}>
+                      <td>
+                        <button onClick={() => select(i)}>
+                          {c?.contestName ?? i}
+                        </button>
+                      </td>
+                      <td>{s?.modes.join(" · ") || "Unknown"}</td>
+                      <td>
+                        {s?.first != null
+                          ? Math.floor(s.first / 60) + " min"
+                          : "—"}
+                      </td>
+                      <td>{s ? s.ok + " / " + s.total : "—"}</td>
+                      <td>{s?.solved ?? "—"}</td>
+                      <td>{c ? c.newRating - c.oldRating : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
       {r && (
         <p>
           Rating update {date(r.ratingUpdateTimeSeconds)} · {r.oldRating} →{" "}
           {r.newRating} ({r.newRating - r.oldRating}) · Rank #{r.rank}
         </p>
       )}
-      {!data ? (
+      {!id ? null : !data ? (
         <Wait error={error} />
       ) : !data.length ? (
         "No contest submissions found."
       ) : (
-        data.map((g) => (
-          <section key={g.mode}>
+        data.map((g, idx) => (
+          <section key={idx}>
+            <div className="coverage">
+              Observed problems only. Missing problems have unknown
+              participation. Virtual runs use inferred starts where possible.
+            </div>
             <h3>
               {g.mode} · {g.timeline.length} submissions
             </h3>
@@ -559,18 +836,88 @@ function Contests({
                 .map(([v, n]) => v + " × " + n)
                 .join(" · ")}
             </p>
+            <p>
+              {g.start
+                ? "Start inferred from relative times · " +
+                  new Date(g.start * 1000).toLocaleString("sv-SE", {
+                    timeZone: zone,
+                  })
+                : "Start unknown"}{" "}
+              ·{" "}
+              {g.accepted.length
+                ? "First AC +" + Math.floor(g.accepted[0] / 60) + " min"
+                : "No timed acceptance"}
+            </p>
+            <div className="timeline">
+              {g.timeline.map((x) => (
+                <button
+                  key={x.id}
+                  onClick={() => highlight(x.id)}
+                  aria-pressed={focus === x.id}
+                  className={x.verdict === "OK" ? "hit" : ""}
+                >
+                  {x.problem.index} ·{" "}
+                  {x.relativeTimeSeconds != null &&
+                  x.relativeTimeSeconds < 2147483647
+                    ? "+" + Math.floor(x.relativeTimeSeconds / 60) + "m"
+                    : "—"}{" "}
+                  · {x.verdict ?? "Pending"}
+                </button>
+              ))}
+            </div>
+            {g.timeline
+              .filter((s) => s.id === focus)
+              .map((x) => (
+                <p key={x.id}>
+                  <Link p={x.problem} /> · {x.programmingLanguage} · {x.verdict}
+                </p>
+              ))}
+            {g.verdicts.OK === g.timeline.length && (
+              <p>Every observed submission in this run was accepted.</p>
+            )}
+            {g.accepted.length > 1 && (
+              <p>
+                Intervals between consecutive first acceptances ·{" "}
+                {g.accepted
+                  .slice(1)
+                  .map((t, i) => Math.round((t - g.accepted[i]) / 60) + " min")
+                  .join(" / ")}
+                . These measure submission gaps, not thinking time.
+              </p>
+            )}
             {g.problems.map((x) => (
               <p key={x.p.index}>
-                <Link p={x.p} /> · {x.p.rating ?? "Unrated"} ·{" "}
-                {x.p.tags.join(", ")} · {x.failed} failed ·{" "}
+                <Link p={x.p} /> · {x.p.rating ?? "Unrated"} · {x.failed} failed
+                ·{" "}
                 {x.seconds != null
                   ? "First AC at +" + Math.floor(x.seconds / 60) + " min"
-                  : x.upsolved
-                    ? "Later solved in practice"
-                    : "No contest AC"}
+                  : x.solved
+                    ? "Accepted · time unknown"
+                    : x.upsolved
+                      ? "Later solved in practice"
+                      : "No contest AC"}
               </p>
             ))}
+            <details>
+              <summary>Reveal problem tags</summary>
+              {g.problems.map((x) => (
+                <p key={x.p.index}>
+                  {x.p.index} · {x.p.tags.join(", ")}
+                </p>
+              ))}
+            </details>
             <Rows rows={g.timeline} />
+            {g.practice.length > 0 && (
+              <details>
+                <summary>Practice submissions ({g.practice.length})</summary>
+                <Rows rows={g.practice} />
+              </details>
+            )}
+            {g.problems.some((p) => !p.solved && !p.upsolved) && (
+              <a className="accent" href={"/u/" + h + "/practice?mode=Upsolve"}>
+                Build an upsolve session →
+              </a>
+            )}
           </section>
         ))
       )}
@@ -628,6 +975,9 @@ function Duel({ a, b }: { a: Overview; b: Overview }) {
   const rows = [
     ["Rating", a.status.info?.rating ?? "—", b.status.info?.rating ?? "—"],
     ["Solved", a.stats.solved, b.stats.solved],
+    ["First-try solves", a.stats.first, b.stats.first],
+    ["Best activity run", a.stats.streak.longest, b.stats.streak.longest],
+    ["Practice after misses", a.stats.upsolved, b.stats.upsolved],
     [
       "Active days",
       Object.keys(a.stats.activity).length,

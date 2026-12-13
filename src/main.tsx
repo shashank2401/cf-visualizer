@@ -1,3 +1,4 @@
+import { IdentityProvider, AccountMenu } from "./Account";
 import { createRoot } from "react-dom/client";
 import { lazy, Suspense, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -73,22 +74,22 @@ function Landing() {
       <section className="hero">
         <div>
           <div className="eyebrow">
-            <span /> CODEFORCES ANALYTICS
+            <span /> CODEFORCES / PERFORMANCE LAB
           </div>
           <h1>
             {compare ? (
               "Compare two profiles."
             ) : (
               <>
-                Know your game.
+                Read your results.
                 <br />
-                <em>Train smarter.</em>
+                <em>Plan your practice.</em>
               </>
             )}
           </h1>
           <p>
-            Turn your Codeforces submissions into a clear picture of your
-            strengths, missed problems and next practice set.
+            Find which topics cost you attempts, replay a contest and build a
+            practice session around your next goal.
           </p>
           <SearchForm />
           <div className="examples">
@@ -232,7 +233,11 @@ function Profile() {
         </div>
         <div className="fresh" role="status">
           {busy
-            ? s.state + " · " + num(s.progress) + " submissions"
+            ? (s.progress && !s.updated ? "Partial · " : "") +
+              s.state +
+              " · " +
+              num(s.progress) +
+              " submissions"
             : (s.error ??
               (s.stale ? "Stale · " : "Synced · ") +
                 new Date(s.updated!).toLocaleString())}
@@ -251,7 +256,7 @@ function Profile() {
       {s.state !== "complete" && (
         <p className="notice">
           {s.updated
-            ? "Showing cached data."
+            ? "Showing the last successful snapshot."
             : "Partial history. Counts may change."}{" "}
           Training unlocks after a successful sync.
         </p>
@@ -281,6 +286,7 @@ function App() {
             <GitCompareArrows size={17} />
             Compare
           </a>
+          <AccountMenu />
           <button
             aria-label="Toggle theme"
             onClick={() => {
@@ -294,13 +300,16 @@ function App() {
       </header>
       {h ? <Profile /> : <Landing />}
       <footer>
-        CF Intelligence · Public Codeforces data · All activity dates in UTC
+        CF Intelligence · Public Codeforces data · Public history can omit
+        restricted activity
       </footer>
     </div>
   );
 }
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={query}>
-    <App />
+    <IdentityProvider>
+      <App />
+    </IdentityProvider>
   </QueryClientProvider>,
 );
