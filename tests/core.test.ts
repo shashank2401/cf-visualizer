@@ -1,46 +1,139 @@
-import {it,expect,vi} from 'vitest'
-import {client,handle,key,pages,profile,type Sub} from '../server/cf.ts'
-import {analyze,recommend,forensic} from '../server/analytics.ts'
-export function sample(id:number):Sub{return {id,creationTimeSeconds:id,problem:{contestId:id,index:'A',name:'Example',rating:1200,tags:['dp']},author:{participantType:'PRACTICE'},programmingLanguage:'C++',verdict:'OK'}}
-it('pages beyond 2000, overlapping duplicates and a moving head',async()=>{
- const data=Array.from({length:2209},(_,i)=>sample(i+1)).reverse()
- const all:Sub[]=[]
- await pages(1,async from=>{if(from===451)data.unshift(sample(2210));return data.slice(from-1,from+499)},async rows=>{all.push(...rows)})
- expect(analyze(all)).toMatchObject({total:2210,solved:2210})
-})
-it('counts repeated solves once, handles UTC midnight and nonstandard keys',()=>{
- const a=sample(86399),b={...a,id:86400,creationTimeSeconds:86400}
- expect(analyze([b,a,a],undefined,86401)).toMatchObject({accepted:2,solved:1,first:1,streak:{current:2},solveStreak:{current:0}})
- expect(key({...a.problem,contestId:undefined,problemsetName:'x'})).not.toBe(key({...a.problem,contestId:undefined,problemsetName:'y'}))
- expect(analyze([]).skills).toEqual([])
- expect(analyze([{...a,problem:{...a.problem,rating:undefined}}]).rated).toBe(0)
-})
-it('shrinks sparse topics and separates repeated misses from wins',()=>{
- const rows=Array.from({length:20},(_,i)=>sample(i))
- expect(analyze(rows.slice(0,1)).skills[0].score).toBeNull()
- expect(analyze(rows).skills[0].score!).toBeGreaterThan(0)
- expect(analyze(rows.map(r=>({...r,verdict:'WRONG_ANSWER'}))).skills[0].score!).toBeLessThan(0)
-})
-it('excludes solved problems, diversifies, isolates retries and checks contest order',()=>{
- const a=sample(1),b={...sample(2),verdict:'WRONG_ANSWER',author:{participantType:'CONTESTANT'}}
- const catalog=[a.problem,sample(3).problem,{...sample(4).problem,tags:['math']}]
- expect(recommend([a,b],catalog,1200,'Balanced').map(x=>x.p.contestId)).toEqual([2,4,3])
- expect(recommend([a,b],[],1200,'Upsolve')).toHaveLength(1)
- expect(recommend([],[],undefined,'Balanced')).toEqual([])
- expect(forensic([b,{...b,id:4,verdict:'OK',relativeTimeSeconds:500}])[0].problems[0]).toMatchObject({failed:1,seconds:500})
-})
-it('rejects invalid handles',()=>expect(handle.safeParse('a&b').success).toBe(false))
-it('deduplicates, spaces calls and retries throttled requests',async()=>{
- vi.useFakeTimers()
- try{
- const times:number[]=[]
- const get=client(async()=>{times.push(Date.now());return Response.json(times.length===1?{status:'FAILED',comment:'Call limit exceeded'}:{status:'OK',result:{handle:'test'}})})
- const call=(h:string)=>get('user.info',{handles:h},profile)
- const result=Promise.all([call('x'),call('x'),call('y')])
- await vi.runAllTimersAsync()
- expect(await result).toHaveLength(3)
- expect(times).toHaveLength(3)
- expect(times[1]-times[0]).toBeGreaterThan(2000)
- expect(times[2]-times[1]).toBeGreaterThan(2000)
- }finally{vi.useRealTimers()}
-})
+import { it, expect, vi } from "vitest";
+import { client, handle, key, pages, profile, type Sub } from "../server/cf.ts";
+import { analyze, recommend, forensic } from "../server/analytics.ts";
+export function sample(id: number): Sub {
+  return {
+    id,
+    creationTimeSeconds: id,
+    problem: {
+      contestId: id,
+      index: "A",
+      name: "Example",
+      rating: 1200,
+      tags: ["dp"],
+    },
+    author: { participantType: "PRACTICE" },
+    programmingLanguage: "C++",
+    verdict: "OK",
+  };
+}
+it("pages beyond 2000, overlapping duplicates and a moving head", async () => {
+  const data = Array.from({ length: 2209 }, (_, i) => sample(i + 1)).reverse();
+  const all: Sub[] = [];
+  await pages(
+    1,
+    async (from) => {
+      if (from === 451) data.unshift(sample(2210));
+      return data.slice(from - 1, from + 499);
+    },
+    async (rows) => {
+      all.push(...rows);
+    },
+  );
+  expect(analyze(all)).toMatchObject({ total: 2210, solved: 2210 });
+});
+it("counts repeated solves once, handles UTC midnight and nonstandard keys", () => {
+  const a = sample(86399),
+    b = { ...a, id: 86400, creationTimeSeconds: 86400 };
+  expect(analyze([b, a, a], undefined, 86401)).toMatchObject({
+    accepted: 2,
+    solved: 1,
+    first: 1,
+    streak: { current: 2 },
+    solveStreak: { current: 0 },
+  });
+  expect(
+    key({ ...a.problem, contestId: undefined, problemsetName: "x" }),
+  ).not.toBe(key({ ...a.problem, contestId: undefined, problemsetName: "y" }));
+  expect(analyze([]).skills).toEqual([]);
+  expect(
+    analyze([{ ...a, problem: { ...a.problem, rating: undefined } }]).rated,
+  ).toBe(0);
+});
+it("shrinks sparse topics and separates repeated misses from wins", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => sample(i));
+  expect(analyze(rows.slice(0, 1)).skills[0].score).toBeNull();
+  expect(analyze(rows).skills[0].score!).toBeGreaterThan(0);
+  expect(
+    analyze(rows.map((r) => ({ ...r, verdict: "WRONG_ANSWER" }))).skills[0]
+      .score!,
+  ).toBeLessThan(0);
+});
+it("excludes solved problems, diversifies, isolates retries and checks contest order", () => {
+  const a = sample(1),
+    b = {
+      ...sample(2),
+      verdict: "WRONG_ANSWER",
+      author: { participantType: "CONTESTANT" },
+    };
+  const catalog = [
+    a.problem,
+    sample(3).problem,
+    { ...sample(4).problem, tags: ["math"] },
+  ];
+  expect(
+    recommend([a, b], catalog, 1200, "Balanced").map((x) => x.p.contestId),
+  ).toEqual([2, 4, 3]);
+  expect(recommend([a, b], [], 1200, "Upsolve")).toHaveLength(1);
+  expect(recommend([], [], undefined, "Balanced")).toEqual([]);
+  expect(
+    forensic([b, { ...b, id: 4, verdict: "OK", relativeTimeSeconds: 500 }])[0]
+      .problems[0],
+  ).toMatchObject({ failed: 1, seconds: 500 });
+});
+it("rejects invalid handles", () =>
+  expect(handle.safeParse("a&b").success).toBe(false));
+it("deduplicates, spaces calls and retries throttled requests", async () => {
+  vi.useFakeTimers();
+  try {
+    const times: number[] = [];
+    const get = client(async () => {
+      times.push(Date.now());
+      return Response.json(
+        times.length === 1
+          ? { status: "FAILED", comment: "Call limit exceeded" }
+          : { status: "OK", result: { handle: "test" } },
+      );
+    });
+    const call = (h: string) => get("user.info", { handles: h }, profile);
+    const result = Promise.all([call("x"), call("x"), call("y")]);
+    await vi.runAllTimersAsync();
+    expect(await result).toHaveLength(3);
+    expect(times).toHaveLength(3);
+    expect(times[1] - times[0]).toBeGreaterThan(2000);
+    expect(times[2] - times[1]).toBeGreaterThan(2000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("stops incremental scans at the overlap and restarts if a resumed head moved by a full page", async () => {
+  const batch = Array.from({ length: 500 }, (_, i) => sample(i + 1));
+  const get = vi.fn(async () => batch);
+  expect(await pages(1, get, async () => {}, 400)).toBe(0);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(
+    await pages(
+      451,
+      async (from) => (from === 1 ? batch : []),
+      async () => {},
+      undefined,
+      900,
+    ),
+  ).toBe(1);
+});
+it("does not retry permanent failures", async () => {
+  const send = vi.fn(async () =>
+    Response.json({ status: "FAILED", comment: "Handle not found" }),
+  );
+  await expect(
+    client(send)("user.info", { handles: "bad" }, profile),
+  ).rejects.toThrow("Handle not found");
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it("reserves negative-evidence drills for supported tags, targets speed and progression", () => {
+  const easy = { ...sample(7).problem, rating: 1000, tags: ["implementation"] };
+  const hard = { ...sample(8).problem, rating: 1400, tags: ["math"] };
+  expect(recommend([], [easy, hard], 1200, "Weak topics")).toHaveLength(0);
+  expect(recommend([], [easy, hard], 1200, "Speed")[0].p).toEqual(easy);
+  expect(recommend([], [easy, hard], 1200, "Progression")[0].p).toEqual(hard);
+});

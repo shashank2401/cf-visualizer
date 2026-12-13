@@ -1,208 +1,62 @@
-# 🔥 Codeforces Visualizer
+# CF Intelligence
 
----
+Explore public Codeforces history, diagnose topic gaps and turn missed problems into a practice queue. Start with a handle at **/**, share **/u/handle** or compare two profiles at **/compare/first/second**.
 
-## 🚀 Live Demo
+![Profile overview using synchronized Codeforces records](docs/overview.png)
 
-Experience the visualizer live: [**Codeforces Visualizer**](https://cf-visualizer-rho.vercel.app/)
+[Search page](docs/landing.png) · [Mobile practice](docs/mobile.png) · [Architecture](docs/ARCHITECTURE.md) · [Metrics and formulas](docs/ALGORITHMS.md) · [Learning guide](docs/LEARNING_GUIDE.md) · [Checkpoint log](docs/PROGRESS.md)
 
----
+## What works
 
-## ✨ Overview
+- Progressive sync with a shared problem catalog, persisted page checkpoints and incremental refresh.
+- UTC activity, rating and solve trends, first attempts, language and verdict breakdowns, and searchable, paginated submissions.
+- Difficulty-adjusted topic evidence, contest timelines, virtual participation, practice follow-ups and head-to-head ranks.
+- Balanced, weak-topic, progression, speed, retry and upsolve practice sets with direct links and selection reasons.
+- Browser-local saved queue, mistake journal, editorial flags and scheduled reviews.
+- Pairwise comparison for rated and unrated profiles. The optional peer summary needs three other complete profiles within 150 rating points.
 
-Codeforces Visualizer is a sleek, intuitive web application designed to help competitive programmers and enthusiasts visualize their Codeforces journey and compare their performance with others. Built with modern web technologies, it provides comprehensive analytics and beautiful visualizations of your coding progress.
+## Run locally or in a cloud workspace
 
-**Please Note:** This is an unofficial tool and is not affiliated with or endorsed by Codeforces. It utilizes the publicly available Codeforces API.
+Use Node 24.22 or newer in the Node 24 line, pnpm 11.25.0 and Docker Compose v2. Run from the repository root on your development branch. Docker is only needed for the bundled PostgreSQL database.
 
----
-
-## 🎯 Key Highlights
-
-* ⚡ **High Performance**: Optimized with `localStorage` caching and batch API requests
-* 📱 **Fully Responsive**: Seamless experience across all devices
-* 🎨 **Modern UI/UX**: Clean and intuitive interface built with Tailwind CSS
-* 📊 **Rich Visualizations**: Interactive charts and graphs powered by Recharts
-* 🔄 **Real-time Data**: Live data fetching from Codeforces API
-* 🚀 **Fast Loading**: Built with Vite for lightning-fast development and production builds
-
----
-
-## 🌟 Features
-
-### 👤 Individual Profile Visualization
-
-* **📈 Rating Analysis:**
-
-  * Current and max rating with rank information
-  * Interactive rating graph to track progress over time
-  * Historical rating changes with contest-wise breakdown
-* **📊 Activity Insights:**
-
-  * Submission heatmap showing daily coding activity
-  * Problems solved distribution by rating categories
-  * Language usage statistics with pie charts
-* **🏆 Performance Metrics:**
-
-  * Verdict distribution (Accepted, Wrong Answer, TLE, etc.)
-  * Tag-wise problem solving analysis
-  * Contest participation history and performance
-
-### 👥 Profile Comparison
-
-* **⚔️ Head-to-Head Analysis:**
-
-  * Side-by-side comparison of two Codeforces handles
-  * Visual comparison bars for key statistics
-  * Rating progression overlay graphs
-* **📈 Detailed Comparisons:**
-
-  * Problems solved by rating categories
-  * Tag-wise problem distribution comparison
-  * Contest duel table for common contests
-  * Performance metrics analysis
-
----
-
-## 💡 Performance Optimizations
-
-* **📦 `localStorage` Caching** – Persistently caches API responses for 30 minutes to reduce redundant requests
-* **🧠 Batch API Fetching** – Efficiently fetches data for multiple users in a single API call where supported
-* **⚡ Fast Component Loads** – Modular, independently loaded components for minimal UI lag
-* **🧪 Submission Cap** – Submissions limited to the last 2,000 entries per user for optimal performance and to stay within API limits
-
----
-
-## 🛠️ Technologies Used
-
-### Frontend Stack
-
-* **[React](https://react.dev/)** – Modern UI library for building interactive interfaces
-* **[Vite](https://vitejs.dev/)** – Next-generation frontend tooling for faster development
-* **[Tailwind CSS](https://tailwindcss.com/)** – Utility-first CSS framework for rapid styling
-* **[Recharts](https://recharts.org/)** – Powerful and customizable data visualization library
-
-### Development & Deployment
-
-* **[Vercel](https://vercel.com/)** – Seamless deployment and hosting
-* **[Codeforces API](https://codeforces.com/api/help)** – Official API for fetching contest data
-* **[pnpm](https://pnpm.io/)** – Fast, disk space efficient package manager
-
----
-
-## 📦 Installation & Local Development
-
-### Prerequisites
-
-Ensure you have the following installed on your system:
-
-* **[Node.js](https://nodejs.org/)** (v16.x or higher recommended)
-* **[pnpm](https://pnpm.io/installation)** (Preferred package manager)
-
-```bash
-# Install pnpm globally if you haven't already
-npm install -g pnpm
+```sh
+pnpm install --frozen-lockfile
+docker compose up -d --wait
+pnpm migrate
+pnpm dev
 ```
 
-### 🚀 Quick Start
+Open http://localhost:5173. Vite forwards API requests to port 3001. For a single-origin preview, stop the dev processes and run the following.
 
-1. **Clone the repository:**
-
-   ```bash
-   git clone https://github.com/shashank2401/cf-visualizer.git
-   cd cf-visualizer
-   ```
-
-2. **Install dependencies:**
-
-   ```bash
-   pnpm install
-   ```
-
-3. **Start the development server:**
-
-   ```bash
-   pnpm run dev
-   ```
-
-   🎉 Your app will be running at `http://localhost:5173/`
-
-### 📝 Available Scripts
-
-```bash
-# Development
-pnpm run dev          # Start development server
-pnpm run build        # Build for production
-pnpm run preview      # Preview production build locally
-pnpm run lint         # Run ESLint for code quality
+```sh
+pnpm build
+pnpm start
 ```
 
----
+Open http://localhost:3001 or forward that port privately from the cloud workspace. Check /api/health for database connectivity. The first lookup may take several minutes for large histories. Refresh progress is visible on the profile. Node uses environment proxy settings. Check outbound HTTPS access to codeforces.com if sync fails.
 
-## 🤝 Contributing
+Defaults match [.env.example](.env.example). Set DATABASE_URL in the environment or an untracked .env to use another PostgreSQL 16 database. HOST defaults to loopback and PORT defaults to 3001. Expose HOST=0.0.0.0 only behind suitable access controls. DISABLE_WORKER=1 is for isolated browser tests. Stop local Postgres with `docker compose stop`. The named volume is local to Docker and may disappear when a cloud machine is replaced.
 
-Contributions are what make the open-source community such an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**!
+## Verify
 
-### 🔄 How to Contribute
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm exec playwright install --with-deps chromium
+pnpm e2e
+pnpm audit
+```
 
-1. **🍴 Fork the Project**
-2. **🌿 Create your Feature Branch**
+Vitest needs a disposable PostgreSQL database with schema creation rights and uses the cf_test schema. Export DATABASE_URL in the shell when overriding the test database. Playwright uses system Chromium if present. It mocks API responses and can launch the built app automatically. The screenshots above use real synchronized data.
 
-   ```bash
-   git checkout -b feature/AmazingFeature
-   ```
-3. **💾 Commit your Changes**
+## Architecture and limits
 
-   ```bash
-   git commit -m 'feat: Add some AmazingFeature'
-   ```
-4. **🚀 Push to the Branch**
+React 19, strict TypeScript, TanStack Query, Recharts and CSS run in the browser. One Fastify process serves the Vite build and runs one worker. PostgreSQL stores normalized handles and relationships alongside validated JSONB records. Migrations and queries use postgres.js and explicit SQL. No external AI, account system or paid services.
 
-   ```bash
-   git push origin feature/AmazingFeature
-   ```
-5. **📬 Open a Pull Request**
+Use a long-running Node service and persistent PostgreSQL with backups. The existing Vercel SPA rewrite alone cannot run the worker. Never expose the Compose credentials in production. The public handle grants no ownership. Notes remain readable to anyone using the same browser profile and can be lost with site data. Topic indices are exploratory. Older rejudges can lag until the next full scan. See the architecture document before hosting.
 
-### 📋 Contribution Guidelines
+## Contributing
 
-* Follow the existing code style and conventions
-* Write clear, descriptive commit messages
-* Add comments for complex logic
-* Test your changes thoroughly
-* Update documentation if needed
-
-### 🐛 Reporting Issues
-
-Found a bug or have a feature request? Please [open an issue](https://github.com/shashank2401/cf-visualizer/issues) with:
-
-* Clear description of the problem/feature
-* Steps to reproduce (for bugs)
-* Expected vs actual behavior
-* Screenshots if applicable
-
----
-
-## 🙏 Acknowledgments
-
-* **[Codeforces](https://codeforces.com/)** for providing the comprehensive API
-* **[Vercel](https://vercel.com/)** for seamless deployment and hosting
-* The competitive programming community for inspiration and feedback
-
----
-
-## 👨‍💻 Author
-
-**Shashank Raj**
-
-## 🤝 Contributor
-
-**Ayush Raghuvanshi** – Helped with performance enhancements and caching strategy
-
----
-
-<div align="center">
-
-**⭐ Star this repository if it helped you visualize your Codeforces journey! ⭐**
-
-Made with ❤️ for the competitive programming community
-
-</div>
+Branch from v2-development, keep test fixtures isolated from live requests, add regression coverage for changed semantics, and run the checks above. Include migration and rollback considerations for schema changes. Keep .env, generated output and personal notes out of commits. CI verifies changes without deployment.

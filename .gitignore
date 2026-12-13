@@ -52,3 +52,5 @@ storybook-static/
 
 # Vercel-specific
 .vercel
+test-results/
+playwright-report/
