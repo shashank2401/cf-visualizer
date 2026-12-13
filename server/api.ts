@@ -1,3 +1,9 @@
+export let heartbeat = 0;
+export function beat() {
+  heartbeat = Date.now();
+}
+import { auth, google } from "./auth.ts";
+import { zones } from "../src/calendar.ts";
 import { peers } from "./peers.ts";
 import Fastify from "fastify";
 import helmet from "@fastify/helmet";
@@ -16,12 +22,19 @@ import {
 import { analyze, forensic, modes, recommend } from "./analytics.ts";
 import { enqueue } from "./sync.ts";
 const params = z.object({ h: handle });
-const filters = z.object({
-  since: z.iso.date().optional(),
-  min: z.coerce.number().int().min(0).max(5000).default(0),
-  q: z.string().max(80).default(""),
-  page: z.coerce.number().int().positive().max(100000).default(1),
-});
+const filters = z
+  .object({
+    zone: z.enum(zones).default("UTC"),
+    until: z.iso.date().optional(),
+    verdict: z.string().max(48).optional(),
+    language: z.string().max(80).optional(),
+    mode: z.string().max(40).optional(),
+    since: z.iso.date().optional(),
+    min: z.coerce.number().int().min(0).max(5000).default(0),
+    q: z.string().max(80).default(""),
+    page: z.coerce.number().int().positive().max(100000).default(1),
+  })
+  .refine((v) => !v.since || !v.until || v.since <= v.until);
 async function status(h: string) {
   const [r] =
     await sql`select state,error,info,progress,updated,updated is null or updated<now()-interval '15 minutes' stale, greatest(0,ceil(extract(epoch from requested+interval '1 minute'-now())))::int cooldown from profiles where handle=${h}`;
@@ -37,11 +50,14 @@ async function status(h: string) {
     };
   return {
     state: r.state as string,
+    partial: !r.updated && r.progress > 0,
+    coverage: "public API only",
+    retryable: r.state === "failed" && !r.cooldown,
     error: r.error as string | null,
     info: r.info as Info | null,
     progress: Number(r.progress),
     updated: r.updated as string | null,
-    stale: Boolean(r.stale),
+    stale: Boolean(r.stale || r.state === "failed"),
     cooldown: Number(r.cooldown),
   };
 }
@@ -53,7 +69,11 @@ async function history(
   contest?: number,
 ) {
   const data = await sql`select data from submissions where handle=${h}
- ${f.since ? sql`and sent>=${new Date(f.since)}` : sql``}
+ ${f.since ? sql`and (sent at time zone ${f.zone})::date>=${f.since}::date` : sql``}
+ ${f.until ? sql`and (sent at time zone ${f.zone})::date<=${f.until}::date` : sql``}
+ ${f.verdict ? sql`and coalesce(data->>'verdict','PENDING')=${f.verdict}` : sql``}
+ ${f.language ? sql`and data->>'programmingLanguage'=${f.language}` : sql``}
+ ${f.mode ? sql`and data->'author'->>'participantType'=${f.mode}` : sql``}
  ${f.min ? sql`and (data->'problem'->>'rating')::int >= ${f.min}` : sql``}
  ${contest ? sql`and (data->'problem'->>'contestId')::int=${contest}` : sql``}
  ${f.q ? sql`and strpos(lower(concat_ws(' ',data->'problem'->>'name',data->'problem'->>'tags',data->>'verdict',data->>'programmingLanguage',data->'problem'->>'contestId')),lower(${f.q}::text))>0` : sql``}
@@ -62,7 +82,7 @@ async function history(
 }
 async function overview(h: string, f = filters.parse({})) {
   const s = await status(h);
-  const rows = await history(h, f);
+  const rows = await history(h);
   const ratings = (
     await sql`select data from ratings where handle=${h} order by changed`
   ).map((r) => r.data as Rating);
@@ -75,11 +95,20 @@ async function overview(h: string, f = filters.parse({})) {
         .flatMap((r) => (r.problem.contestId ? [r.problem.contestId] : [])),
     ),
   ];
-  return { status: s, ratings, events, stats: analyze(rows, s.info?.rating) };
+  return {
+    status: s,
+    ratings,
+    events,
+    stats: analyze(rows, s.info?.rating, undefined, f),
+  };
 }
 export type Overview = Awaited<ReturnType<typeof overview>>;
-export async function app(serve = false) {
-  const api = Fastify({ logger: serve, bodyLimit: 4096 });
+export async function app(serve = false, provider = google()) {
+  const api = Fastify({
+    logger: serve,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
+    bodyLimit: 4096,
+  });
   await api.register(helmet, {
     contentSecurityPolicy: {
       directives: {
@@ -96,20 +125,28 @@ export async function app(serve = false) {
         : e instanceof Error && "statusCode" in e
           ? Number(e.statusCode)
           : 500;
-    reply
-      .code(code)
-      .send({
-        error:
-          code === 400
-            ? "Invalid handle or filter."
-            : code === 429
-              ? "Too many requests. Please wait."
-              : "Request failed. Try again later.",
-      });
+    reply.code(code).send({
+      error:
+        code === 400
+          ? "Invalid handle or filter."
+          : code === 429
+            ? "Too many requests. Please wait."
+            : "Request failed. Try again later.",
+    });
   });
+  await api.register(async (scoped) => auth(scoped, provider));
   api.get("/api/health", async () => {
-    await sql`select 1`;
-    return { ok: true };
+    const [queue] =
+      await sql`select count(*)::int depth from profiles where state='queued'`;
+    return {
+      ok: true,
+      queue: queue.depth,
+      worker: heartbeat
+        ? Date.now() - heartbeat < 90000
+          ? "running"
+          : "delayed"
+        : "inactive",
+    };
   });
   api.post(
     "/api/:h/sync",
@@ -157,25 +194,29 @@ export async function app(serve = false) {
     const { h, other } = params.extend({ other: handle }).parse(req.params);
     return Promise.all([overview(h), overview(other)]);
   });
-  api.get("/api/:h/practice", async (req, reply) => {
-    const { h } = params.parse(req.params);
-    const { mode } = z
-      .object({ mode: z.enum(modes).default("Balanced") })
-      .parse(req.query);
-    const s = await status(h);
-    if (s.state !== "complete")
-      return reply.code(409).send({ error: "Wait for complete history." });
-    const catalog = await sql`select data from problems where catalog`;
-    return {
-      catalog: catalog.length,
-      items: recommend(
-        await history(h),
-        catalog.map((r) => r.data as Problem),
-        s.info?.rating,
-        mode,
-      ),
-    };
-  });
+  api.get(
+    "/api/:h/practice",
+    { config: { rateLimit: { max: 24, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const { h } = params.parse(req.params);
+      const { mode } = z
+        .object({ mode: z.enum(modes).default("Balanced") })
+        .parse(req.query);
+      const s = await status(h);
+      if (s.state !== "complete")
+        return reply.code(409).send({ error: "Wait for complete history." });
+      const catalog = await sql`select data from problems where catalog`;
+      return {
+        catalog: catalog.length,
+        items: recommend(
+          await history(h),
+          catalog.map((r) => r.data as Problem),
+          s.info?.rating,
+          mode,
+        ),
+      };
+    },
+  );
   if (serve) {
     await api.register(assets, { root: resolve("dist") });
     api.setNotFoundHandler((req, reply) =>

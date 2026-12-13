@@ -37,12 +37,18 @@ function problems(list: Problem[]) {
     ...new Map(list.map((p) => [key(p), { key: key(p), data: p }])).values(),
   ];
 }
-export async function persist(h: string, batch: Sub[], next: number) {
+export async function persist(
+  h: string,
+  batch: Sub[],
+  next: number,
+  stage = false,
+) {
   const rows = [...new Map(batch.map((s) => [s.id, s])).values()];
   await sql.begin(async (tx) => {
+    const table = tx(stage ? "refresh_rows" : "submissions");
     if (rows.length) {
       await tx`insert into problems ${tx(problems(rows.map((s) => s.problem)), "key", "data")} on conflict(key) do update set data=excluded.data where not problems.catalog`;
-      await tx`insert into submissions ${tx(
+      await tx`insert into ${table} ${tx(
         rows.map((s) => ({
           handle: h,
           id: s.id,
@@ -57,7 +63,7 @@ export async function persist(h: string, batch: Sub[], next: number) {
         "data",
       )} on conflict(handle,id) do update set data=excluded.data,problem=excluded.problem`;
     }
-    await tx`update profiles set progress=(select count(*) from submissions where handle=${h}),cursor_page=${next} where handle=${h}`;
+    await tx`update profiles set progress=case when updated is null then (select count(*) from submissions where handle=${h}) else progress end,cursor_page=${next} where handle=${h}`;
   });
 }
 export async function runJob(fetchCF = request) {
@@ -71,37 +77,18 @@ export async function runJob(fetchCF = request) {
       { handles: h },
       profile.array().min(1),
     );
-    await sql`update profiles set info=${sql.json(info)} where handle=${h}`;
+    if (info.handle.toLowerCase() !== h)
+      throw new RemoteError("Handle changed. Search the current handle.");
+    if (!job.updated)
+      await sql`update profiles set info=${sql.json(info)} where handle=${h}`;
     const changes = await fetchCF("user.rating", { handle: h }, rating.array());
-    await sql.begin(async (tx) => {
-      await tx`delete from ratings where handle=${h}`;
-      if (changes.length) {
-        await tx`insert into contests ${tx(
-          changes.map((c) => ({ id: c.contestId, name: c.contestName })),
-          "id",
-          "name",
-        )} on conflict(id) do update set name=excluded.name`;
-        await tx`insert into ratings ${tx(
-          changes.map((c) => ({
-            handle: h,
-            contest: c.contestId,
-            changed: new Date(c.ratingUpdateTimeSeconds * 1000),
-            data: c,
-          })),
-          "handle",
-          "contest",
-          "changed",
-          "data",
-        )}`;
-      }
-    });
     const [anchor] =
       job.incremental && job.cursor_page === 1
         ? await sql`select id from submissions where handle=${h} order by sent desc,id desc offset 99 limit 1`
         : [];
     const [prior] =
       job.cursor_page > 1
-        ? await sql`select id from submissions where handle=${h} order by sent desc,id desc limit 1`
+        ? await sql`select id from ${sql(job.updated ? "refresh_rows" : "submissions")} where handle=${h} order by sent desc,id desc limit 1`
         : [];
     const cursor = await pages(
       job.cursor_page,
@@ -111,16 +98,45 @@ export async function runJob(fetchCF = request) {
           { handle: h, from: String(from), count: "500" },
           submission.array(),
         ),
-      (batch, next) => persist(h, batch, next),
+      (batch, next) => persist(h, batch, next, !!job.updated),
       anchor ? Number(anchor.id) : undefined,
       prior ? Number(prior.id) : undefined,
     );
     if (cursor)
       await sql`update profiles set state='queued',requested=now(),cursor_page=${cursor} where handle=${h}`;
     else
-      await sql`update profiles set state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
+      await sql.begin(async (tx) => {
+        if (job.updated) {
+          await tx`insert into submissions(handle,id,problem,sent,data) select handle,id,problem,sent,data from refresh_rows where handle=${h} on conflict(handle,id) do update set data=excluded.data,sent=excluded.sent,problem=excluded.problem`;
+          await tx`delete from refresh_rows where handle=${h}`;
+        }
+        await tx`delete from ratings where handle=${h}`;
+        if (changes.length) {
+          await tx`insert into contests ${tx(
+            changes.map((c) => ({ id: c.contestId, name: c.contestName })),
+            "id",
+            "name",
+          )} on conflict(id) do update set name=excluded.name`;
+          await tx`insert into ratings ${tx(
+            changes.map((c) => ({
+              handle: h,
+              contest: c.contestId,
+              changed: new Date(c.ratingUpdateTimeSeconds * 1000),
+              data: c,
+            })),
+            "handle",
+            "contest",
+            "changed",
+            "data",
+          )}`;
+        }
+        await tx`update profiles set info=${tx.json(info)},progress=(select count(*) from submissions where handle=${h}),state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
+      });
   } catch (e) {
-    await sql`update profiles set state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
+    await sql.begin(async (tx) => {
+      await tx`delete from refresh_rows where handle=${h}`;
+      await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
+    });
   }
   return true;
 }

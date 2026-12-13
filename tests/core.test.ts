@@ -40,7 +40,7 @@ it("counts repeated solves once, handles UTC midnight and nonstandard keys", () 
     solved: 1,
     first: 1,
     streak: { current: 2 },
-    solveStreak: { current: 0 },
+    solveStreak: { current: 1, state: "pending today" },
   });
   expect(
     key({ ...a.problem, contestId: undefined, problemsetName: "x" }),
@@ -136,4 +136,51 @@ it("reserves negative-evidence drills for supported tags, targets speed and prog
   expect(recommend([], [easy, hard], 1200, "Weak topics")).toHaveLength(0);
   expect(recommend([], [easy, hard], 1200, "Speed")[0].p).toEqual(easy);
   expect(recommend([], [easy, hard], 1200, "Progression")[0].p).toEqual(hard);
+});
+it("keeps firsts lifetime-aware across inclusive filters and failed days", () => {
+  const fail = { ...sample(1), verdict: "WRONG_ANSWER" };
+  const ac = { ...fail, id: 2, creationTimeSeconds: 86401, verdict: "OK" };
+  const repeat = { ...ac, id: 3, creationTimeSeconds: 172801 };
+  const all = [repeat, ac, fail];
+  const stats = analyze(all, undefined, 259201);
+  expect(stats.streak).toMatchObject({
+    current: 3,
+    state: "pending today",
+    bestStart: "1970-01-01",
+    bestEnd: "1970-01-03",
+  });
+  expect(stats.acceptStreak.longest).toBe(2);
+  expect(stats.solveStreak).toMatchObject({ longest: 1, state: "broken" });
+  expect(
+    analyze(all, undefined, 259201, { since: "1970-01-03" }),
+  ).toMatchObject({
+    solved: 0,
+    acceptedProblems: 1,
+    started: 0,
+    first: 0,
+    attempted: 1,
+  });
+  expect(
+    analyze(all, undefined, 259201, {
+      since: "1970-01-02",
+      until: "1970-01-02",
+    }),
+  ).toMatchObject({ first: 0, solved: 1, tries: 2, total: 1 });
+});
+it("uses civil dates for UTC+3, IST and both DST boundaries", () => {
+  for (const [zone, start, end] of [
+    ["Etc/GMT-3", "2024-01-01T20:59Z", "2024-01-01T21:00Z"],
+    ["Asia/Kolkata", "2024-01-01T18:29Z", "2024-01-01T18:30Z"],
+    ["America/New_York", "2024-03-10T05:30Z", "2024-03-11T04:30Z"],
+    ["America/New_York", "2024-11-03T04:30Z", "2024-11-04T05:30Z"],
+  ]) {
+    const rows = [start, end].map((t, i) => ({
+      ...sample(i),
+      creationTimeSeconds: Date.parse(t) / 1000,
+    }));
+    expect(
+      analyze(rows, undefined, rows[1].creationTimeSeconds, { zone }).streak
+        .current,
+    ).toBe(2);
+  }
 });

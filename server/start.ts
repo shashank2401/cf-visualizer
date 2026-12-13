@@ -1,4 +1,4 @@
-import { app } from "./api.ts";
+import { app, beat } from "./api.ts";
 import { config, sql } from "./db.ts";
 import { recover, catalog, runJob } from "./sync.ts";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -6,10 +6,12 @@ const api = await app(true);
 await api.listen({ port: config.PORT, host: config.HOST });
 let stopping = false;
 async function worker() {
+  await sleep(2150);
   let reset = true,
     check = 0;
   while (!stopping) {
     try {
+      beat();
       if (reset) {
         await recover();
         reset = false;

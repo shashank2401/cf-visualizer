@@ -2,6 +2,8 @@ import { sql } from "./db.ts";
 try {
   await sql.begin(async (tx) => {
     await tx.file(new URL("./schema.sql", import.meta.url).pathname);
+    await tx.file(new URL("./002-private.sql", import.meta.url).pathname);
+    await tx.file(new URL("./003-sync.sql", import.meta.url).pathname);
   });
 } finally {
   await sql.end();

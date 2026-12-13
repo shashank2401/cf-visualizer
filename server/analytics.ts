@@ -1,3 +1,4 @@
+import { calendar, shift } from "../src/calendar.ts";
 import { key, type Sub, type Problem } from "./cf.ts";
 export const day = (seconds: number) =>
   new Date(seconds * 1000).toISOString().slice(0, 10);
@@ -5,17 +6,44 @@ type Counts = Record<string, number>;
 function inc(c: Counts, k: string) {
   c[k] = (c[k] ?? 0) + 1;
 }
-export function streak(counts: Counts, now: number) {
+export function streak(counts: Counts, now: number, zone = "UTC") {
+  const today = calendar(zone)(now);
   let longest = 0,
     run = 0,
-    last = -Infinity;
+    last = "",
+    start = "",
+    bestStart = "",
+    bestEnd = "";
   for (const date of Object.keys(counts).sort()) {
-    const d = Date.parse(date);
-    run = d - last === 86400000 ? run + 1 : 1;
-    longest = Math.max(longest, run);
-    last = d;
+    if (!last || date !== shift(last, 1)) {
+      run = 0;
+      start = date;
+    }
+    run++;
+    if (run > longest) {
+      longest = run;
+      bestStart = start;
+      bestEnd = date;
+    }
+    last = date;
   }
-  return { longest, current: last === Date.parse(day(now)) ? run : 0 };
+  const state = !last
+    ? "empty"
+    : last === today
+      ? "active"
+      : last === shift(today, -1)
+        ? "pending today"
+        : "broken";
+  const current = state === "active" || state === "pending today" ? run : 0;
+  return {
+    longest,
+    current,
+    state,
+    bestStart,
+    bestEnd,
+    start: current ? start : "",
+    end: current ? last : "",
+  };
 }
 export function group(rows: Sub[]) {
   const attempts = new Map<string, Sub[]>();
@@ -26,10 +54,25 @@ export function group(rows: Sub[]) {
   }
   return attempts;
 }
-export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
+export function analyze(
+  rows: Sub[],
+  rating?: number,
+  now = Date.now() / 1000,
+  filter: { zone?: string; since?: string; until?: string; min?: number } = {},
+) {
   const sorted = [...new Map(rows.map((s) => [s.id, s])).values()].sort(
     (a, b) => a.creationTimeSeconds - b.creationTimeSeconds || a.id - b.id,
   );
+  const { zone = "UTC", since = "", until = "9999-12-31", min = 0 } = filter;
+  const day = calendar(zone);
+  const inWindow = (s: Sub) => {
+    const d = day(s.creationTimeSeconds);
+    return d >= since && d <= until && (s.problem.rating ?? 0) >= min;
+  };
+  const visible = sorted.filter(inWindow);
+  const acceptedDays: Counts = {};
+  const attemptedKeys = new Set<string>(),
+    acceptedKeys = new Set<string>();
   const activity: Counts = {},
     solving: Counts = {},
     solveLanguages: Counts = {},
@@ -45,18 +88,31 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
     first = 0,
     tries = 0,
     upsolved = 0;
-  for (const s of sorted) {
+  for (const s of visible) {
+    attemptedKeys.add(key(s.problem));
     inc(activity, day(s.creationTimeSeconds));
     inc(languages, s.programmingLanguage);
     inc(verdicts, s.verdict ?? "PENDING");
     inc(modes, s.author.participantType);
-    if (s.verdict === "OK") accepted++;
+    if (s.verdict === "OK") {
+      accepted++;
+      inc(acceptedDays, day(s.creationTimeSeconds));
+      acceptedKeys.add(key(s.problem));
+    }
   }
   const levels: number[] = [];
   const groups = group(sorted);
+  const lifetimeFirst = sorted.filter(
+    (s) => s.verdict === "OK" && groups.get(key(s.problem))![0] === s,
+  ).length;
+  let lifetimeSolved = 0,
+    started = 0;
   for (const list of groups.values()) {
+    if (inWindow(list[0])) started++;
     const index = list.findIndex((s) => s.verdict === "OK");
     if (index < 0) continue;
+    lifetimeSolved++;
+    if (!inWindow(list[index])) continue;
     const s = list[index],
       p = s.problem;
     inc(solveLanguages, s.programmingLanguage);
@@ -96,6 +152,12 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
       wins: number;
       first: number;
       official: number;
+      officialWins: number;
+      practice: number;
+      practiceWins: number;
+      sum: number;
+      winSum: number;
+      bands: Record<string, { n: number; wins: number }>;
       recent: number;
       recentWins: number;
       weight: number;
@@ -103,12 +165,14 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
     }
   >();
   for (const list of groups.values()) {
+    const cohort = list.filter(inWindow);
+    if (!cohort.length) continue;
     const s = list[0],
       p = s.problem;
-    if (!p.rating || !list.some((x) => x.verdict && x.verdict !== "TESTING"))
+    if (!p.rating || !cohort.some((x) => x.verdict && x.verdict !== "TESTING"))
       continue;
-    const win = Number(list.some((x) => x.verdict === "OK"));
-    const immediate = Number(s.verdict === "OK");
+    const win = Number(cohort.some((x) => x.verdict === "OK"));
+    const immediate = Number(cohort.includes(s) && s.verdict === "OK");
     const recent = Number(s.creationTimeSeconds >= now - 90 * 86400);
     const expected = 1 / (1 + 10 ** ((p.rating - base) / 600));
     const weight = (recent ? 1 : 0.65) / p.tags.length;
@@ -118,6 +182,12 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
         wins: 0,
         first: 0,
         official: 0,
+        officialWins: 0,
+        practice: 0,
+        practiceWins: 0,
+        sum: 0,
+        winSum: 0,
+        bands: {},
         recent: 0,
         recentWins: 0,
         weight: 0,
@@ -126,7 +196,29 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
       e.n++;
       e.wins += win;
       e.first += immediate;
-      e.official += Number(s.author.participantType === "CONTESTANT");
+      e.sum += p.rating;
+      e.winSum += p.rating * win;
+      const band = (e.bands[String(Math.floor(p.rating / 400) * 400)] ??= {
+        n: 0,
+        wins: 0,
+      });
+      band.n++;
+      band.wins += win;
+      for (const mode of ["CONTESTANT", "PRACTICE"]) {
+        const matching = cohort.filter(
+          (x) => x.author.participantType === mode,
+        );
+        if (matching.length) {
+          const success = Number(matching.some((x) => x.verdict === "OK"));
+          if (mode === "CONTESTANT") {
+            e.official++;
+            e.officialWins += success;
+          } else {
+            e.practice++;
+            e.practiceWins += success;
+          }
+        }
+      }
       e.recent += recent;
       e.recentWins += recent * win;
       e.weight += weight;
@@ -143,10 +235,18 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
     }))
     .sort((a, b) => (a.score ?? Infinity) - (b.score ?? Infinity) || b.n - a.n);
   return {
-    total: sorted.length,
+    total: visible.length,
+    zone,
+    started,
+    acceptedProblems: acceptedKeys.size,
+    lifetimeFirst,
+    lifetimeSolved,
+    lifetimeAttempted: groups.size,
+    acceptedDays,
+    acceptStreak: streak(acceptedDays, now, zone),
     accepted,
     solved,
-    attempted: groups.size,
+    attempted: attemptedKeys.size,
     first,
     tries,
     upsolved,
@@ -162,8 +262,8 @@ export function analyze(rows: Sub[], rating?: number, now = Date.now() / 1000) {
     difficulty,
     tags,
     monthly,
-    streak: streak(activity, now),
-    solveStreak: streak(solving, now),
+    streak: streak(activity, now, zone),
+    solveStreak: streak(solving, now, zone),
     skills,
   };
 }
