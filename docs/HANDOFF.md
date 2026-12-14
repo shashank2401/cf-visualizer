@@ -26,34 +26,44 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
   Vitest tests, `5/5` Playwright tests, lint, typecheck, build, `pnpm audit`). All 18 findings from
   [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) and all 4 follow-up findings (`FR-01`–`FR-04`) from
   [FINAL_REVIEW.md](FINAL_REVIEW.md) are resolved.
-- **Iteration 4 UI redesign (Phases 1–3) implemented on local branch `ui-redesign` (2026-12-14, unpushed).**
-  See [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md). Built on `ui-redesign` branched from `d2081ee`:
+- **Iteration 4 UI redesign (Phases 1–5 complete) implemented on branch `ui-redesign` (2026-12-14).**
+  See [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md). Built on `ui-redesign` branched from `d2081ee` with zero backend changes:
   - **Foundation:** Tailwind CSS v4 (`@tailwindcss/vite`), self-hosted Inter & JetBrains Mono variable fonts,
-    selective Radix UI primitives (`Dialog`/`Sheet`, `Popover`, `Tooltip`, `DropdownMenu`, `Slot`), reusable
-    `src/components/ui/*` library, searchable `ZonePicker`, `⌘K` `HandleSwitcher`, and `Heatmap`.
-  - **Redesigned surfaces:** Landing page (`src/views/Landing.tsx` with interactive workspace preview),
-    Application shell (`src/Dashboard.tsx` persistent desktop sidebar, mobile Sheet drawer + tab bar, sticky
-    header, filter toolbar with date presets, `AccountMenu` Radix Dialog), and Overview dashboard
-    (`src/views/Overview.tsx`, upgraded Recharts `src/Charts.tsx`). Un-redesigned tabs (`Skills`, `Contests`,
-    `Practice`, `Revision`, `Submissions`, `Compare`) remain 100% functional under scoped `.legacy-view`.
+    selective Radix UI primitives (`Dialog`/`Sheet`, `Popover`, `Tooltip`, `Slot`), reusable
+    `src/components/ui/*` library, shared `ProblemLink`/`VerdictBadge`/`RatingPill`, searchable `ZonePicker`,
+    `⌘K` `HandleSwitcher`, and `Heatmap`.
+  - **All surfaces redesigned:** `Landing` (`src/views/Landing.tsx`), `Dashboard` shell & `AccountMenu`
+    (`src/Dashboard.tsx`, `src/Account.tsx`), `Overview` & Recharts (`src/views/Overview.tsx`, `src/Charts.tsx`),
+    `Skills` (`src/views/Skills.tsx`), `Contests` (`src/views/Contests.tsx`), `Submissions`
+    (`src/views/Submissions.tsx`), `Compare` & `Peers` (`src/views/Compare.tsx`), and `Practice` & `Revision`
+    (`src/Training.tsx`, replacing `window.confirm()` with an accessible Radix confirmation dialog).
+    Removed `src/styles/legacy.css`, unused `src/components/ui/dropdown-menu.tsx`, and unused
+    `@radix-ui/react-dropdown-menu`.
   - **Fresh local validation on `ui-redesign` (all PASS):** `pnpm lint`, `pnpm typecheck`, `pnpm test`
-    (**41/41**), `pnpm build` (`2.07 s`), `pnpm e2e` (**5/5**, updated only the timezone combobox selector in
-    `e2e/workflows.spec.ts`), `pnpm audit` (`0` vulnerabilities), and visual QA across `1920×1080`,
-    `1440×900`, `1024×768`, and `390×844` (zero horizontal overflow in all 4 viewports, light & dark themes).
-- **Remaining operational launch gates (see [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md)):** Real Google OAuth
-  round-trip behind HTTPS with an owned domain, single-replica Node 24 + PostgreSQL 16 staging deployment
-  (Hetzner `CX23` or Fly.io) with verified `TRUST_PROXY` client IP isolation, removal of incompatible
-  `vercel.json`, and an executed `pg_dump`/`pg_restore` drill with least-privilege DB roles.
+    (**41/41**), `pnpm build`, `pnpm e2e` (**6/6**, including new regression test for `⌘K` handle switcher,
+    expandable skill diagnostics, Radix session-delete confirmation dialog, and revision queue filters),
+    `pnpm audit` (`0` vulnerabilities), `git diff --check`, and visual QA across desktop (`1920×1080`,
+    `1440×900`), tablet (`1024×768`), and mobile (`390×844`) in light & dark themes (zero horizontal overflow,
+    zero console errors).
+- **Upcoming deployment budget constraint (recorded 2026-12-14, not yet implemented):**
+  - The hosting budget is **strictly ₹0/month**, including database and domain.
+  - Cold starts and on-demand synchronization are accepted for this portfolio side project.
+  - Do **not** assume paid hosting (e.g., Hetzner `CX23` or paid Fly.io) for deployment; adapt the
+    deployment architecture in the next iteration to fit ₹0/month free-tier constraints while preserving
+    security, rate-limit spacing, and data integrity.
+- **Remaining operational launch gates:** Adapting deployment and sync scheduling for the ₹0/month constraint,
+  real Google OAuth round-trip behind HTTPS, verified `TRUST_PROXY` client IP isolation behind the selected
+  free-tier proxy, removal/replacement of incompatible `vercel.json`, and an executed backup/restore drill.
 
 ## Priorities in order
 
-1. Review the `ui-redesign` visual direction (before/after screenshots and live preview) before deciding
-   whether to extend the redesign to Phases 4–5 (`Skills`, `Contests`, `Submissions`, `Compare`, `Practice`,
-   `Revision`) and retire `src/styles/legacy.css`.
-2. Merge approved UI changes into `v2-development` (only after explicit approval) and verify remote CI.
-3. Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy`
-   page, retire `vercel.json`) and execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) Phases 1–3 on staging.
-4. Deploy to production only after explicit approval and passing all staging gates above.
+1. Review the complete `ui-redesign` branch on GitHub and merge into `v2-development` (only after explicit
+   approval) with remote CI verification.
+2. Design and implement the **₹0/month** deployment adaptation (free-tier web host + free-tier PostgreSQL +
+   free subdomain/HTTPS, cold-start and on-demand sync handling, `/privacy` page, retiring `vercel.json`).
+3. Verify real Google OAuth round-trip, `TRUST_PROXY` client IP isolation, and backup/restore drill on the
+   deployed staging environment.
+4. Promote to public production only after explicit approval and passing all staging gates above.
 
 **Deferred post-launch** · `schema_migrations` version table (before next non-idempotent DDL), keyset cursor
 pagination (`AUD-18`), CSRF-protected `POST`/Blob export (`AUD-16`), and richer coaching features.

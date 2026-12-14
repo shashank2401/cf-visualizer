@@ -1,10 +1,13 @@
 # CF Intelligence — Professional UI Redesign Plan
 
-- **Prepared:** 2026-12-14 | **Updated:** 2026-12-14 (Phases 1–3 implemented on local branch `ui-redesign`)
+- **Prepared:** 2026-12-14 | **Updated:** 2026-12-14 (All Phases 1–5 complete on branch `ui-redesign`)
 - **Design direction:** High-density, calm, precision developer analytics inspired by **Linear**, **Vercel**, **GitHub**, and **Raycast** (crisp 1px hairlines, refined obsidian dark / neutral light surfaces, restrained emerald-teal accents, tabular numerals, keyboard-first navigation, zero gimmicky gradients or clutter).
 - **Implementation status:**
-  - **Completed on `ui-redesign`:** Design system & UI primitives (`src/index.css`, `src/components/ui/*`, `BrandMark`, `ZonePicker`, `HandleSwitcher`, `Heatmap`), Landing page (`src/views/Landing.tsx`), Application shell & Account dialog (`src/Dashboard.tsx`, `src/Account.tsx`, `src/main.tsx`), and Overview dashboard & Recharts upgrade (`src/views/Overview.tsx`, `src/Charts.tsx`). Verified across `1920×1080`, `1440×900`, `1024×768`, and `390×844` (zero horizontal overflow), light & dark themes, `41/41` Vitest, `5/5` Playwright, lint, typecheck, build, and `pnpm audit` (0 vulnerabilities).
-  - **Remaining (deferred pending visual direction review):** Phases 4–5 — redesigning `Skills`, `Contests`, `Submissions`, `Compare`/`Peers`, `Practice`, and `Revision` views (currently styled cleanly under scoped `.legacy-view` in `src/styles/legacy.css`), then retiring `src/styles/legacy.css`.
+  - **Completed on `ui-redesign` (Phases 1–5):**
+    - **Foundation & Primitives:** Tailwind CSS v4 (`@tailwindcss/vite`), self-hosted Inter & JetBrains Mono variable fonts, selective Radix UI primitives (`Dialog`/`Sheet`, `Popover`, `Tooltip`, `Slot`), reusable `src/components/ui/*` library, shared `ProblemLink`/`VerdictBadge`/`RatingPill`, searchable `ZonePicker`, `⌘K` `HandleSwitcher`, and `Heatmap`.
+    - **All surfaces migrated:** `Landing` (`src/views/Landing.tsx`), `Dashboard` application shell & `AccountMenu` Radix Dialog (`src/Dashboard.tsx`, `src/Account.tsx`), `Overview` & upgraded Recharts (`src/views/Overview.tsx`, `src/Charts.tsx`), `Skills` (`src/views/Skills.tsx`), `Contests` (`src/views/Contests.tsx`), `Submissions` (`src/views/Submissions.tsx`), `Compare` & `Peers` (`src/views/Compare.tsx`), and `Practice` & `Revision` (`src/Training.tsx`, with Radix confirmation dialog replacing `window.confirm()`).
+    - **Cleanup:** Removed `src/styles/legacy.css`, unused `src/components/ui/dropdown-menu.tsx`, and unused `@radix-ui/react-dropdown-menu` dependency.
+    - **Verification:** Light & dark themes verified across desktop (`1920×1080`, `1440×900`), tablet (`1024×768`), and mobile (`390×844`) with zero horizontal overflow and zero console errors; `41/41` Vitest tests, `6/6` Playwright E2E tests, lint, strict TypeScript, production build, and `pnpm audit` (`0` vulnerabilities).
 - **Preservation guarantee:** 100% of existing API contracts, authentication/CSRF boundaries, guest & private workspace persistence, analytics formulas, and honest model disclosures are preserved without backend changes.
 
 ---
