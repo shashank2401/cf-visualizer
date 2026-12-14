@@ -455,6 +455,7 @@ export default function Dashboard({
               />
             )}
 
+            {busy && status && <p role="status" className="text-xs text-muted">{status.deferredUntil ? "Codeforces cooldown until "+new Date(status.deferredUntil).toLocaleString()+". " : ""}Sync is saved. If the free server sleeps or progress stops, reload this profile to resume.</p>}
             {status && info && status.state !== "complete" && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3.5 py-2.5 text-xs text-fg">
                 <span>

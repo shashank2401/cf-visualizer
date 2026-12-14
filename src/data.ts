@@ -28,15 +28,15 @@ export function useProfile(h: string) {
     queryFn: () => load<Status>(h + "/status"),
     enabled: !!initial.data,
     refetchInterval: (q) =>
-      q.state.data?.state === "failed"
+      q.state.error || q.state.dataUpdateCount>=200 ? false : q.state.data?.state === "failed"
         ? q.state.data.cooldown
           ? 2000
           : false
         : q.state.data?.state === "complete"
           ? q.state.data.cooldown
             ? 5000
-            : 60000
-          : 1800,
+            : false
+          : q.state.data?.deferredUntil ? Math.min(2147000000,Math.max(3000, Date.parse(q.state.data.deferredUntil)-Date.now())) : 3000,
   });
   return {
     data: status.data ?? initial.data,

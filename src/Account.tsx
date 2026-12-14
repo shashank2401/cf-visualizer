@@ -71,7 +71,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     queryKey: ["account"],
     queryFn: () => load<Session>("auth/session"),
     refetchOnWindowFocus: "always",
-    refetchInterval: 60000,
+
     retry: 0,
   });
   useEffect(() => {

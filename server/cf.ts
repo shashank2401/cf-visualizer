@@ -144,8 +144,8 @@ export function client(
         if (delayMs > 0) {
           const until = Date.now() + delayMs;
           next = Math.max(next, until);
+          await opts.onCooldown?.(next);
           if (delayMs > INLINE_RETRY_CAP_MS) {
-            await opts.onCooldown?.(next);
             throw new CooldownError(next);
           }
         }

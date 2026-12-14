@@ -70,6 +70,7 @@ function digest(req: FastifyRequest) {
   return hash(req.cookies[sid] ?? "");
 }
 async function session(req: FastifyRequest) {
+  if (!req.cookies[sid]) return;
   const [row] =
     await sql`select account,preferred,zone,csrf from sessions join accounts on accounts.id=account where digest=${digest(req)} and expires>now()`;
   if (!row) return undefined;

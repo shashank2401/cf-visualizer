@@ -62,9 +62,18 @@ export const config = z
       .transform((v) => parseTrustProxy(v)),
   })
   .parse(process.env);
-export const sql = postgres(config.DATABASE_URL, {
+const production=process.env.NODE_ENV==="production";
+if(production && !process.env.DATABASE_URL) throw Error("DATABASE_URL required");
+const database=new URL(config.DATABASE_URL);
+if(production) {
+  // Never let libpq query options downgrade certificate verification.
+  database.search="";
+}
+export const sql = postgres(database.href, {
+  ...(production ? { ssl:{rejectUnauthorized:true} } : {}),
+  idle_timeout: 20,
   connection: process.env.VITEST ? { search_path: "cf_test" } : {},
-  max: 8,
-  connect_timeout: 5,
+  max: 4,
+  connect_timeout: 12,
   onnotice: () => {},
 });

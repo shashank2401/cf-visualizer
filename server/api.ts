@@ -1,6 +1,8 @@
 import { settings } from "./workspace.ts";
 import { createHash } from "node:crypto";
 import { BoundedCache } from "./cache.ts";
+let idle = false;
+export function setIdle(value:boolean){idle=value}
 export let heartbeat = 0;
 export let cooldownUntil = 0;
 export let workerEnabled = false;
@@ -61,7 +63,7 @@ export type Overview = {
 export const OVERVIEW_CACHE_TTL_MS = 10 * 60_000;
 const overviewCache = new BoundedCache<Overview>(
   80,
-  25_000_000,
+  8_000_000,
   OVERVIEW_CACHE_TTL_MS,
 );
 const peersCache = new BoundedCache<Awaited<ReturnType<typeof peers>>>(
@@ -117,6 +119,7 @@ async function status(h: string) {
     };
   return {
     state: r.state as string,
+    deferredUntil: cooldownUntil>Date.now()? new Date(cooldownUntil).toISOString():null,
     partial: !r.updated && r.progress > 0,
     coverage: "public API only",
     retryable: r.state === "failed" && !r.cooldown,
@@ -194,6 +197,7 @@ export async function app(
   serve = false,
   provider = google(),
   trustProxy: TrustProxy = config.TRUST_PROXY,
+  wake?:()=>void,
 ) {
   const api = Fastify({
     logger: serve,
@@ -241,10 +245,11 @@ export async function app(
     });
   });
   await api.register(async (scoped) => auth(scoped, provider));
+  api.get("/api/live",{config:{rateLimit:false}},async()=>({live:true}));
   api.get("/api/health", async (_, reply) => {
     const now = Date.now();
     const inCooldown = cooldownUntil > now;
-    const worker = !heartbeat
+    const worker = idle && workerEnabled ? (inCooldown?"cooldown":"idle") : !heartbeat
       ? "inactive"
       : now - heartbeat >= 90000
         ? "delayed"
@@ -272,7 +277,7 @@ export async function app(
       });
     }
     const ready =
-      worker === "running" ||
+      worker === "idle" || worker === "running" ||
       worker === "cooldown" ||
       (!workerEnabled && worker === "inactive");
     const payload = {
@@ -303,10 +308,15 @@ export async function app(
               ? "Too many profiles queued from your connection. Wait for one to finish."
               : "Sync queue full. Retry later.",
         });
+      wake?.();
       return reply.code(202).send(await status(h));
     },
   );
-  api.get("/api/:h/status", async (req) => status(params.parse(req.params).h));
+  api.get("/api/:h/status", async (req) => {
+    const s=await status(params.parse(req.params).h);
+    if(s.state==="queued"||s.state==="syncing") wake?.();
+    return s;
+  });
   api.get("/api/:h/overview", async (req) =>
     overview(params.parse(req.params).h, filters.parse(req.query)),
   );
