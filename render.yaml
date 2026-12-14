@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: cf-intelligence
+    runtime: node
+    branch: v2-development
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: NODE_ENV=development npx --yes pnpm@11.25.0 install --frozen-lockfile && npx --yes pnpm@11.25.0 build
+    startCommand: node server/migrate.ts && exec node --max-old-space-size=320 server/start.ts
+    healthCheckPath: /api/live
+    envVars:
+      - key: NODE_VERSION
+        value: "24.22.3"
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: "0.0.0.0"
+      - key: TRUST_PROXY
+        value: "false"
+      - key: DATABASE_URL
+        sync: false

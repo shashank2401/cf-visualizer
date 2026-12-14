@@ -1,3 +1,4 @@
+import { Privacy } from "./views/Privacy";
 import {
   lazy,
   Suspense,
@@ -98,6 +99,7 @@ function App() {
     });
   }
 
+  if (pathname === "/privacy") return <Privacy />;
   if (h) {
     return (
       <ProfileRoute

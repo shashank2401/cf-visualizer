@@ -306,6 +306,7 @@ export function Landing({
       <footer className="border-t border-border bg-surface/40">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-muted sm:px-6">
           <span>CF Intelligence · Public Codeforces data</span>
+              <a className="underline" href="/privacy">Privacy</a>
           <span>
             Public API history can omit restricted or unavailable activity.
           </span>

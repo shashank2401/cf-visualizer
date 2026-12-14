@@ -54,3 +54,13 @@ storybook-static/
 .vercel
 test-results/
 playwright-report/
+
+# Private deployment configuration and local PostgreSQL backups
+.env.*
+!.env.example
+backups/
+*.dump
+*.backup
+*.sql.gz
+*.sql.gpg
+*.pgpass

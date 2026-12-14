@@ -647,6 +647,7 @@ export default function Dashboard({
           <footer className="border-t border-border px-4 py-3 text-xs text-muted sm:px-6">
             <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-2">
               <span>CF Intelligence · Public Codeforces API</span>
+              <a className="underline" href="/privacy">Privacy</a>
               <span>
                 Codeforces may show additional activity. Restricted submissions
                 can change counts and streaks.

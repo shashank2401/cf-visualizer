@@ -218,7 +218,45 @@ export async function app(
     },
   });
   await api.register(limit, { max: 180, timeWindow: "1 minute" });
+  // Bound simultaneous full-history reads without truncating user history.
+  const expensive = new Set<import("fastify").FastifyRequest>();
+  api.addHook("preHandler", async (req, reply) => {
+    if (
+      !/^\/api\/:h\/(overview|skills|practice|compare|contest|acceptances|peers)\b/.test(
+        req.routeOptions.url ?? "",
+      )
+    )
+      return;
+    if (
+      expensive.size >= 4 ||
+      (process.env.NODE_ENV === "production" &&
+        process.memoryUsage().rss > 400 * 1024 * 1024)
+    )
+      return reply
+        .code(503)
+        .send({ error: "Analytics capacity is busy. Retry shortly." });
+    expensive.add(req);
+    reply.raw.once("close", () => expensive.delete(req));
+  });
+  api.addHook("onResponse", async (req) => {
+    expensive.delete(req);
+  });
   api.setErrorHandler((e, req, reply) => {
+    if (
+      e instanceof Error &&
+      "code" in e &&
+      [
+        "53100",
+        "53200",
+        "53300",
+        "57P03",
+        "ECONNREFUSED",
+        "CONNECT_TIMEOUT",
+      ].includes(String(e.code))
+    )
+      return reply
+        .code(503)
+        .send({ error: "Database unavailable or at capacity. Retry later." });
     if (e instanceof UserError)
       return reply.code(e.statusCode).send({ error: e.message });
     const code =
