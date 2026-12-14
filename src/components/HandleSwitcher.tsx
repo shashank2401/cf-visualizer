@@ -50,7 +50,9 @@ export function HandleSwitcher({
   function go(handleName: string, mode: "profile" | "compare" = "profile") {
     const clean = handleName.trim();
     if (!isValidHandle(clean)) {
-      setError("Enter a valid Codeforces handle (1–24 letters, digits, _, ., -)");
+      setError(
+        "Enter a valid Codeforces handle (1–24 letters, digits, _, ., -)",
+      );
       return;
     }
     recordRecentHandle(clean);
@@ -71,13 +73,13 @@ export function HandleSwitcher({
       <button
         type="button"
         onClick={openDialog}
-        aria-label="Switch Codeforces handle"
+        aria-label="Explore a public profile"
         className="flex h-8 w-full max-w-[260px] items-center justify-between gap-2 rounded-md border border-border bg-surface/70 px-2.5 text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface hover:text-fg cursor-pointer"
       >
         <span className="flex items-center gap-2 truncate">
           <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
           <span className="truncate">
-            {currentHandle ? `Switch handle…` : "Search handle…"}
+            {currentHandle ? `Explore handle…` : "Search handle…"}
           </span>
         </span>
         <kbd className="hidden rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-subtle sm:inline-block">
@@ -88,10 +90,10 @@ export function HandleSwitcher({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="p-0 overflow-hidden">
           <DialogHeader className="sr-only">
-            <DialogTitle>Switch Codeforces handle</DialogTitle>
+            <DialogTitle>Explore a public profile</DialogTitle>
             <DialogDescription>
               Jump directly to any public Codeforces handle or compare against
-              the current profile.
+              the current profile. This does not switch My Training.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -146,8 +148,9 @@ export function HandleSwitcher({
                       <span className="flex items-center gap-2">
                         <GitCompareArrows className="h-3.5 w-3.5 text-muted" />
                         Compare{" "}
-                        <span className="font-mono">{currentHandle}</span> vs{" "}
-                        <span className="font-mono">{trimmed}</span>
+                        <span className="font-mono">
+                          {currentHandle}
+                        </span> vs <span className="font-mono">{trimmed}</span>
                       </span>
                     </button>
                   )}

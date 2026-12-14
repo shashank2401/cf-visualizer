@@ -13,6 +13,12 @@ behind a difficult contest and build a practice session that targets specific we
 
 ## From profile to practice
 
+On the `training-v2` branch, **Explore** opens any public profile. **My Training**
+opens `/training`. Confirm a Codeforces handle there to see Today, Practice,
+Revision & Journal and Progress & History. Sign-in protects an account. It
+cannot verify who owns a handle. Use **Switch handle** to return to saved
+workspaces. Guest data stays on this device unless you choose to import it.
+
 - Search a handle or compare two solvers. Inspect rating history, difficulty, activity, head-to-head ranks and small local peer samples.
 - Switch timezones and date ranges. Explore activity, acceptance and new-problem streaks, submission filters and contest timelines.
 - Review topic evidence and choose balanced, speed, progression, weak-topic, retry or upsolve sessions. Reveal tags when ready.

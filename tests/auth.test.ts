@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 it("verifies signed OIDC claims, rotates sessions, isolates accounts and revokes access", async () => {
   await sql`create schema if not exists cf_test`;
   await sql.file("server/002-private.sql");
+  await sql.file("server/008-training-identity.sql");
   const { config, authorize } = await testProvider();
   const api = await app(false, config);
   const alice = randomUUID(),
@@ -85,6 +86,88 @@ it("verifies signed OIDC claims, rotates sessions, isolates accounts and revokes
     expect((await get(b, path)).json().version).toBe(0);
     expect((await get(b, "/api/private/export")).body).not.toContain("private");
     expect((await write(b, csrf, body)).statusCode).toBe(403);
+
+    const choose = "/api/private/training-handle";
+    const list = "/api/private/workspaces";
+    expect((await api.inject(list)).statusCode).toBe(401);
+    const mine = await get(a, list);
+    expect(mine.headers["cache-control"]).toContain("no-store");
+    expect(mine.json().workspaces).toEqual([
+      expect.objectContaining({
+        handle: "public",
+        notes: 1,
+        sessions: 0,
+        active: 0,
+      }),
+    ]);
+    expect(mine.body).not.toContain("private");
+    expect((await get(b, list)).json().workspaces).toEqual([]);
+    await write(
+      a,
+      csrf,
+      { preferred: "Public", zone: "UTC" },
+      "/api/private/settings",
+    );
+    expect((await get(a)).json().user).toMatchObject({
+      preferred: "public",
+      trainingHandle: null,
+      trainingVersion: 0,
+    });
+    const choice = { handle: "Public", version: 0 };
+    expect((await write(a, "wrong", choice, choose)).statusCode).toBe(403);
+    expect(
+      (
+        await api.inject({
+          url: choose,
+          method: "PUT",
+          payload: choice,
+          cookies: { cfi: a },
+          headers: { "x-csrf": csrf, origin: "https://example.org" },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await write(a, csrf, { ...choice, handle: "bad/path" }, choose))
+        .statusCode,
+    ).toBe(400);
+    expect((await write(a, csrf, choice, choose)).json()).toEqual({
+      trainingHandle: "public",
+      trainingVersion: 1,
+    });
+    expect(
+      (await write(a, csrf, { handle: "alt", version: 1 }, choose)).statusCode,
+    ).toBe(200);
+    expect((await get(a, path)).statusCode).toBe(409);
+    expect((await write(a, csrf, { ...body, version: 3 })).statusCode).toBe(
+      409,
+    );
+    expect((await write(a, csrf, choice, choose)).statusCode).toBe(409);
+    expect((await get(a, list)).json().workspaces).toHaveLength(1);
+    expect((await get(a, "/api/private/export")).json().trainingHandle).toBe(
+      "alt",
+    );
+    expect((await get(b)).json().user.trainingHandle).toBeNull();
+    expect(
+      (await write(a, csrf, { ...choice, version: 2 }, choose)).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await api.inject({
+          url: path,
+          method: "PUT",
+          cookies: { cfi: a },
+          headers: {
+            origin: "http://localhost:3001",
+            "x-csrf": csrf,
+            "x-training-version": "1",
+          },
+          payload: { ...body, version: 3 },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect((await get(a, path)).json().document.notes["1/A"].note).toBe(
+      "private",
+    );
     expect(
       (
         await write(

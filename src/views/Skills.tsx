@@ -1,3 +1,5 @@
+import { useTrainingHandle } from "../Account";
+import { practiceUrlFor } from "../trainingRoutes";
 import { useState } from "react";
 import {
   ArrowRight,
@@ -151,13 +153,9 @@ function formatAge(days: number | null) {
   return `${Math.round(days / 30)}mo ago`;
 }
 
-export function SkillsView({
-  a,
-  h,
-}: {
-  a: Overview["stats"];
-  h: string;
-}) {
+export function SkillsView({ a, h }: { a: Overview["stats"]; h: string }) {
+  const active = useTrainingHandle();
+  const target = active ? " for " + active : " in My Training";
   const [search, setSearch] = useState("");
   const [order, setOrder] = useState<SortOrder>("Priority");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -207,7 +205,9 @@ export function SkillsView({
   } else if (order === "Unresolved") {
     list.sort(
       (x, y) =>
-        y.n - y.wins - (x.n - x.wins) || y.n - x.n || x.tag.localeCompare(y.tag),
+        y.n - y.wins - (x.n - x.wins) ||
+        y.n - x.n ||
+        x.tag.localeCompare(y.tag),
     );
   }
 
@@ -346,12 +346,10 @@ export function SkillsView({
           </div>
           <Button size="sm" variant="primary" asChild>
             <a
-              href={`/u/${h}/practice?topic=${encodeURIComponent(topAction.tag)}`}
+              href={practiceUrlFor(active, h, topAction.tag)}
               onClick={(e) => {
                 e.preventDefault();
-                navigate(
-                  `/u/${h}/practice?topic=${encodeURIComponent(topAction.tag)}`,
-                );
+                navigate(practiceUrlFor(active, h, topAction.tag));
               }}
             >
               {topAction.status === "coverage_gap"
@@ -359,6 +357,7 @@ export function SkillsView({
                 : topAction.status === "stale"
                   ? `Re-assess ${topAction.tag}`
                   : `Practice ${topAction.tag}`}
+              {target}
               <ArrowRight className="h-3.5 w-3.5" />
             </a>
           </Button>
@@ -409,10 +408,9 @@ export function SkillsView({
             </p>
             <p>
               These values are descriptive heuristics—not verified Codeforces
-              ratings, calibrated solve probabilities, or statistical
-              confidence intervals. The legacy V1 residual index (shrinkage with
-              8 neutral observations) remains preserved in each topic&apos;s
-              details.
+              ratings, calibrated solve probabilities, or statistical confidence
+              intervals. The legacy V1 residual index (shrinkage with 8 neutral
+              observations) remains preserved in each topic&apos;s details.
             </p>
           </div>
         )}
@@ -516,7 +514,7 @@ export function SkillsView({
                 const supported =
                   t.confidence === "high" || t.confidence === "moderate";
                 const v1 = v1ByTag.get(t.tag);
-                const practiceUrl = `/u/${h}/practice?topic=${encodeURIComponent(t.tag)}`;
+                const practiceUrl = practiceUrlFor(active, h, t.tag);
 
                 return (
                   <div key={t.tag} className="bg-card">
@@ -704,6 +702,7 @@ export function SkillsView({
                                   ? "Re-assess"
                                   : "Practice"}{" "}
                               {t.tag}
+                              {target}
                               <ArrowRight className="h-3 w-3" />
                             </a>
                           </Button>
@@ -723,9 +722,7 @@ export function SkillsView({
         <Card>
           <CardHeader className="flex-wrap">
             <div>
-              <CardTitle>
-                Unseen core topics ({unseenGaps.length})
-              </CardTitle>
+              <CardTitle>Unseen core topics ({unseenGaps.length})</CardTitle>
               <CardDescription>
                 Core topics for the{" "}
                 <span className="font-mono text-fg">
@@ -739,7 +736,7 @@ export function SkillsView({
           <CardContent>
             <div className="flex flex-wrap gap-2">
               {unseenGaps.map((g) => {
-                const url = `/u/${h}/practice?topic=${encodeURIComponent(g.tag)}`;
+                const url = practiceUrlFor(active, h, g.tag);
                 return (
                   <a
                     key={g.tag}
@@ -750,7 +747,10 @@ export function SkillsView({
                     }}
                     className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface/60 px-2.5 py-1 font-mono text-xs text-fg transition-colors hover:border-accent hover:text-accent"
                   >
-                    <span>{g.tag}</span>
+                    <span>
+                      {g.tag}
+                      {target}
+                    </span>
                     <ArrowRight className="h-3 w-3 text-subtle" />
                   </a>
                 );

@@ -17,6 +17,7 @@ import { Skeleton } from "./components/ui/skeleton";
 import { Landing } from "./views/Landing";
 import "./index.css";
 
+const TrainingHub = lazy(() => import("./TrainingHub"));
 const Dashboard = lazy(() => import("./Dashboard"));
 
 const query = new QueryClient({
@@ -79,14 +80,14 @@ function App() {
   const [dark, setDark] = useState(initialDark);
   const pathname = useSyncExternalStore(
     subscribeLocation,
-    () => location.pathname,
+    () => location.pathname + location.search,
   );
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
   }, [dark]);
 
-  const parts = pathname.split("/");
+  const parts = pathname.split("?")[0].split("/");
   const h = isValidHandle(parts[2] ?? "") ? parts[2] : "";
   const compareMode = parts[1] === "compare";
 
@@ -99,8 +100,22 @@ function App() {
     });
   }
 
-  if (pathname === "/privacy") return <Privacy />;
-  if (h) {
+  if (parts[1] === "privacy") return <Privacy />;
+  const legacy =
+    parts[1] === "u" && h && ["practice", "revision"].includes(parts[3]);
+  if (parts[1] === "training" || legacy) {
+    return (
+      <Suspense fallback={<Skeleton className="h-16" />}>
+        <TrainingHub
+          legacy={legacy ? h.toLowerCase() : null}
+          section={legacy ? parts[3] : parts[2]}
+          dark={dark}
+          toggleTheme={toggleTheme}
+        />
+      </Suspense>
+    );
+  }
+  if (h && (parts[1] === "u" || compareMode)) {
     return (
       <ProfileRoute
         key={h.toLowerCase()}

@@ -1,3 +1,5 @@
+import { useTrainingHandle } from "../Account";
+import { practiceUrlFor } from "../trainingRoutes";
 import { useContext, useState } from "react";
 import {
   ArrowRight,
@@ -50,6 +52,8 @@ export function ContestsView({
   h: string;
   version: string;
 }) {
+  const active = useTrainingHandle();
+  const upsolveUrl = practiceUrlFor(active, h, undefined, true);
   const zone = useContext(Clock);
   const date = calendar(zone);
   const [term, setTerm] = useState("");
@@ -403,11 +407,7 @@ export function ContestsView({
                               ? `+${Math.floor(x.relativeTimeSeconds / 60)}m`
                               : "—"}
                           </span>
-                          <span
-                            className={
-                              ok ? "text-positive" : "text-muted"
-                            }
-                          >
+                          <span className={ok ? "text-positive" : "text-muted"}>
                             {x.verdict ?? "Pending"}
                           </span>
                         </button>
@@ -538,20 +538,23 @@ export function ContestsView({
                     )}
                   </div>
 
-                  {hasUpsolveTargets && (
-                    <Button size="xs" variant="primary" asChild>
-                      <a
-                        href={`/u/${h}/practice?mode=Upsolve`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigate(`/u/${h}/practice?mode=Upsolve`);
-                        }}
-                      >
-                        Build an upsolve session
-                        <ArrowRight className="h-3 w-3" />
-                      </a>
-                    </Button>
-                  )}
+                  {hasUpsolveTargets &&
+                    (!active || active === h.toLowerCase()) && (
+                      <Button size="xs" variant="primary" asChild>
+                        <a
+                          href={upsolveUrl}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigate(upsolveUrl);
+                          }}
+                        >
+                          {active
+                            ? "Upsolve with " + active
+                            : "Set up My Training to upsolve"}
+                          <ArrowRight className="h-3 w-3" />
+                        </a>
+                      </Button>
+                    )}
                 </div>
 
                 {/* Contest Submissions Table */}

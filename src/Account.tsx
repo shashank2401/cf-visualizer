@@ -3,9 +3,10 @@ import {
   useContext,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { Account } from "../server/auth";
 import { normalizeZone } from "./calendar";
+import { isValidHandle } from "./lib/utils";
 import { load } from "./data";
 import { BrandMark } from "./components/BrandMark";
 import { ZonePicker } from "./components/ZonePicker";
@@ -37,6 +39,25 @@ type Session = {
   google: boolean;
 };
 export const Identity = createContext<Session | undefined>(undefined);
+export const guestHandleKey = "cf-training-handle";
+
+function subscribeGuest(change: () => void) {
+  window.addEventListener("storage", change);
+  return () => window.removeEventListener("storage", change);
+}
+
+function guestHandle() {
+  const h = localStorage.getItem(guestHandleKey) ?? "";
+  return isValidHandle(h) ? h.toLowerCase() : null;
+}
+
+export function useTrainingHandle() {
+  const session = useContext(Identity);
+  const guest = useSyncExternalStore(subscribeGuest, guestHandle);
+  if (!session) return null;
+  return session.user ? session.user.trainingHandle : guest;
+}
+
 export const Clock = createContext("UTC");
 
 export function Zone({
@@ -56,31 +77,39 @@ export async function privateRequest<T>(
   path: string,
   method = "GET",
   data?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const res = await fetch("/api/private/" + path, {
     method,
     cache: "no-store",
+    signal,
     headers: {
       "x-csrf": user.csrf,
+      ...(path.startsWith("workspace/")
+        ? { "x-training-version": String(user.trainingVersion) }
+        : {}),
       ...(data ? { "content-type": "application/json" } : {}),
     },
     body: data ? JSON.stringify(data) : undefined,
   });
-  if (res.status === 401 || res.status === 403) location.replace("/");
+  if (!signal?.aborted && (res.status === 401 || res.status === 403))
+    location.reload();
   if (!res.ok) throw Error((await res.json()).error || "Save failed");
   return res.json();
 }
 
 export function IdentityProvider({ children }: { children: ReactNode }) {
-  const { data, error, refetch } = useQuery({
+  const query = useQueryClient();
+  const { data, error } = useQuery({
     queryKey: ["account"],
-    queryFn: () => load<Session>("auth/session"),
+    queryFn: ({ signal }) => load<Session>("auth/session", "GET", signal),
     refetchOnWindowFocus: "always",
 
     retry: 0,
   });
   useEffect(() => {
-    const change = () => void refetch();
+    // Drop the previous identity immediately, even while session refresh is pending.
+    const change = () => void query.resetQueries({ queryKey: ["account"] });
     const chan = new BroadcastChannel("cf-account");
     chan.onmessage = change;
     if (location.search.includes("account=1")) chan.postMessage("changed");
@@ -92,7 +121,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       chan.close();
       window.removeEventListener("pageshow", restore);
     };
-  }, [refetch]);
+  }, [query]);
   const session = error ? undefined : data;
   return (
     <Identity.Provider value={session}>
@@ -113,6 +142,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
 export function AccountMenu() {
   const session = useContext(Identity);
   const user = session?.user;
+  const training = useTrainingHandle();
   const clockZone = useContext(Clock);
   const [open, setOpen] = useState(false);
   const [zone, setZone] = useState(clockZone);
@@ -133,6 +163,18 @@ export function AccountMenu() {
 
   async function send(path: string, method: string, data?: unknown) {
     if (!user) return;
+    // A browser unload warning would fire after logout or deletion had committed.
+    if (
+      !window.dispatchEvent(
+        new Event("cf-before-account-change", { cancelable: true }),
+      )
+    ) {
+      setDangerOpen(false);
+      setMessage(
+        "Finish saving or discard your journal edits before changing account settings or signing out.",
+      );
+      return;
+    }
     setMessage("");
     try {
       await privateRequest(user, path, method, data);
@@ -172,10 +214,18 @@ export function AccountMenu() {
             </DialogTitle>
             <DialogDescription>
               {user
-                ? "Your sign-in grants access to your private workspace. Your preferred Codeforces handle is public and unverified."
+                ? "Sign-in protects your account. It does not verify ownership of a Codeforces handle. Your preferred profile is only a suggestion."
                 : "Sign in to sync your practice sessions, mistake journal, and revision schedule across devices. Public analytics stay open to everyone."}
             </DialogDescription>
           </DialogHeader>
+
+          <a
+            href="/training"
+            className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface p-3 text-sm font-medium text-accent"
+          >
+            My Training · {training ?? "Choose a handle"}{" "}
+            <ExternalLink className="h-3 w-3" />
+          </a>
 
           {message && (
             <div
@@ -276,15 +326,6 @@ export function AccountMenu() {
                   <Button type="submit" variant="primary" size="sm">
                     Save settings
                   </Button>
-                  {user.preferred && (
-                    <a
-                      href={"/u/" + user.preferred + "/practice"}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
-                    >
-                      Open training for {user.preferred}
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
                 </div>
               </form>
 

@@ -97,3 +97,19 @@ Continued on `training-v2` from `b636f66` following [TRAINING_V2_REVIEW.md](TRAI
 - **Milestone 3 (Recommendation engine V2):** Added `server/recommend.ts` (`recommendV2()`), preserved `problem.type` on ingestion in `server/cf.ts` with canonical key ↔ private ID conversion helpers, added pure V1-compatible `buildPracticeSignals(doc)` and fail-closed exclusion byte-budget validation (48 KB / 64 KB POST cap, HTTP 413 on overflow) in `server/workspace.ts` without modifying persisted workspace schemas. Upgraded all 6 modes (4-tier Weak topics fallback with topic-calibrated aims, broadened Speed excluding heavy tags automatically, Progression `on_track`/`strength` Tier 1, Retry incubation & stuck-item adapter, Upsolve official → labeled virtual fallback), non-stacking feedback, structured funnel diagnostics with 1-click recovery, and per-item spoiler-safe reveal in `src/Training.tsx`. Also fixed a 375px mobile header status pill overflow in `src/Dashboard.tsx`.
 - **Measured local benchmarks (Node 24.24.0):** `assessSkills()` ran in `59.3 ms` (2,200 unique problems, `118.3 MiB` RSS), `118.8 ms` (10,000 unique, `191.3 MiB`), and `150.2 ms` (22,000 unique, `295.7 MiB`). `recommendV2()` on an 11,585-problem catalog ran in `138.5–221.5 ms` (2,200 submissions) and `142.1–229.0 ms` (22,000 submissions, `203–227 MiB` RSS).
 - **Fresh local verification:** `pnpm install --frozen-lockfile`, `pnpm migrate`, `pnpm lint`, `pnpm typecheck`, `pnpm build` (2.05s), `pnpm test` (**71/71** Vitest tests across 10 files including 18 new assessment/recommendation/API tests), `pnpm e2e` (**9/9** Chromium workflows), `pnpm audit` (0 advisories), and `git diff --check`. Milestones 4 and 5 remain pending.
+
+## Training V2 · Milestone 4 · Personal training
+
+- Built on `e659367` on `training-v2`. Separated Explore and the four My Training
+  routes. Guarded old practice and revision links and tied recommendations,
+  private signals and explicit public OK prompts to the confirmed handle.
+- Added account selection versioning in migration 008, owner-only workspace
+  discovery, guest confirmation and stale-response protection. Retained V1
+  document formats and M1–M3 algorithms. See the [handoff](HANDOFF.md) for
+  limitations and the next checkpoint.
+- Verified frozen install, repeatable migrations including a populated upgrade,
+  lint, strict types, production build, 71/71 Vitest tests, 13/13 Playwright
+  workflows, dependency audit and diff checks. Rebuilt and reran the account
+  workflow after adding protection for unsaved edits before sign-out.
+  Two targeted browser workflows also passed after covering a repeat public
+  acceptance, explicit confirmation and persistence after reload.

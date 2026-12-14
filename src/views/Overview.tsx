@@ -1,3 +1,5 @@
+import { useTrainingHandle } from "../Account";
+import { practiceUrlFor } from "../trainingRoutes";
 import { lazy, Suspense, useState } from "react";
 import { ArrowRight, Info, Target } from "lucide-react";
 import type { Overview as OverviewData } from "../../server/api";
@@ -49,9 +51,7 @@ function InfoHint({ text }: { text: string }) {
   );
 }
 
-function streakBadgeVariant(
-  state: string,
-): "positive" | "warning" | "outline" {
+function streakBadgeVariant(state: string): "positive" | "warning" | "outline" {
   if (state === "active") return "positive";
   if (state === "pending today") return "warning";
   return "outline";
@@ -80,9 +80,7 @@ function DistributionList({
   const list = Object.entries(values).sort((a, b) => b[1] - a[1]);
   const base = denominator ?? list.reduce((sum, [, n]) => sum + n, 0);
   if (!list.length) {
-    return (
-      <p className="py-6 text-center text-xs text-muted">{emptyLabel}</p>
-    );
+    return <p className="py-6 text-center text-xs text-muted">{emptyLabel}</p>;
   }
   const max = list[0][1] || 1;
   return (
@@ -97,8 +95,7 @@ function DistributionList({
                 {key}
               </span>
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-fg">
-                {num(count)}{" "}
-                <span className="text-muted">({sharePct}%)</span>
+                {num(count)} <span className="text-muted">({sharePct}%)</span>
               </span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
@@ -146,11 +143,13 @@ export function OverviewView({
   const rankStyle = rankInfo(info?.rating, info?.rank);
   const acceptPct = a.total ? Math.round((100 * a.accepted) / a.total) : 0;
 
-  const practiceHref =
-    "/u/" +
-    h +
-    "/practice" +
-    (focusTopic ? "?topic=" + encodeURIComponent(focusTopic.tag) : "");
+  const active = useTrainingHandle();
+  const own = active === h.toLowerCase();
+  const practiceHref = practiceUrlFor(
+    active,
+    h,
+    own ? focusTopic?.tag : undefined,
+  );
 
   return (
     <div className="space-y-5">
@@ -229,7 +228,7 @@ export function OverviewView({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-accent">
-                Next practice
+                Public assessment · {h}
               </span>
               <span className="text-sm font-semibold text-fg">
                 {focusTopic
@@ -247,17 +246,12 @@ export function OverviewView({
                     ? `No recent rated attempts in 90d · short refresh drill recommended.`
                     : `${focusTopic.n - focusTopic.wins} of ${focusTopic.n} rated attempts unresolved · descriptive level ~${Math.round(focusTopic.proficiency ?? a.base)} (${Math.round(focusTopic.relativeGap ?? 0)} vs baseline).`
                 : a.median
-                  ? `Median new solve ${a.median}. Uses recent results and your time budget to calibrate difficulty.`
+                  ? `Median new solve ${a.median}. Personal practice uses your training handle.`
                   : "Limited rated evidence. Begin with a short exploratory set."}
             </p>
           </div>
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          asChild
-          className="shrink-0"
-        >
+        <Button variant="primary" size="sm" asChild className="shrink-0">
           <a
             href={practiceHref}
             onClick={(e) => {
@@ -265,7 +259,7 @@ export function OverviewView({
               navigate(practiceHref);
             }}
           >
-            Plan session
+            {active ? "Plan for " + active : "Set up My Training"}
             <ArrowRight className="h-3.5 w-3.5" />
           </a>
         </Button>

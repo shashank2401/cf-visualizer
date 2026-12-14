@@ -1,13 +1,6 @@
-import {
-  lazy,
-  Suspense,
-  useContext,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { Suspense, useContext, useState, useSyncExternalStore } from "react";
 import {
   Activity,
-  BookOpen,
   ChartPie,
   ExternalLink,
   GitCompareArrows,
@@ -21,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { Overview, Status } from "../server/api";
-import { AccountMenu, Clock, Zone } from "./Account";
+import { AccountMenu, Clock, Zone, useTrainingHandle } from "./Account";
 import { calendar, shift } from "./calendar";
 import { num, syncMessage, useData } from "./data";
 import { cn, formatSyncAge, navigate, rankInfo } from "./lib/utils";
@@ -43,14 +36,10 @@ import { ContestsView } from "./views/Contests";
 import { SubmissionsView } from "./views/Submissions";
 import { CompareView } from "./views/Compare";
 
-const Training = lazy(() => import("./Training"));
-
 const tabs = [
   ["overview", Activity],
   ["skills", ChartPie],
   ["contests", Trophy],
-  ["practice", Target],
-  ["revision", BookOpen],
   ["submissions", Layers],
   ["compare", GitCompareArrows],
 ] as const;
@@ -85,6 +74,7 @@ export default function Dashboard({
     : (tabs.find(([name]) => name === parts[3])?.[0] ?? "overview");
   const other = duel ? parts[3] : parts[4];
 
+  const training = useTrainingHandle();
   const clockZone = useContext(Clock);
   const toast = useToast();
   const [zone, setZone] = useState(clockZone);
@@ -193,8 +183,14 @@ export default function Dashboard({
     </div>
   );
 
+  const trainingUrl = training
+    ? "/training"
+    : "/training?suggest=" + encodeURIComponent(h);
   const navItems = (
     <div className="space-y-0.5">
+      <p className="px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider text-subtle">
+        Explore · Public
+      </p>
       {tabs.map(([name, Icon]) => {
         const active = tab === name;
         return (
@@ -230,6 +226,18 @@ export default function Dashboard({
           </a>
         );
       })}
+      <a
+        href={trainingUrl}
+        className="mt-4 flex items-center gap-2.5 rounded-md border border-border bg-card px-2.5 py-2.5 text-[13px] font-medium text-accent hover:bg-accent-soft"
+      >
+        <Target className="h-4 w-4 shrink-0" />
+        <span className="min-w-0">
+          My Training
+          <span className="block truncate text-xs text-muted">
+            {training ?? "Choose a handle"}
+          </span>
+        </span>
+      </a>
     </div>
   );
 
@@ -254,7 +262,7 @@ export default function Dashboard({
 
           <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-3">
             {profileBlock}
-            <nav aria-label="Workspace navigation">{navItems}</nav>
+            <nav aria-label="Explore navigation">{navItems}</nav>
           </div>
 
           <div className="border-t border-border px-4 py-3 text-[11px] text-muted">
@@ -408,6 +416,12 @@ export default function Dashboard({
 
             {/* Mobile horizontal section switcher */}
             <div className="flex min-w-0 items-center gap-2 border-t border-border/70 px-3 py-1.5 lg:hidden">
+              <a
+                href={trainingUrl}
+                className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-accent"
+              >
+                My Training
+              </a>
               <div className="min-w-0 flex-1 overflow-x-auto">
                 <div
                   role="tablist"
@@ -464,7 +478,7 @@ export default function Dashboard({
                   {status.updated
                     ? "Showing the last successful snapshot."
                     : "Partial history. Counts may change."}{" "}
-                  Training unlocks after a successful sync.
+                  Public statistics may be incomplete.
                 </span>
                 {status.state === "failed" && !busy && (
                   <Button
@@ -655,19 +669,12 @@ export default function Dashboard({
                   <SkillsView a={data.stats} h={h} />
                 ) : tab === "contests" ? (
                   <ContestsView d={data} h={h} version={version} />
-                ) : tab === "submissions" ? (
+                ) : (
                   <SubmissionsView
                     stats={data.stats}
                     key={String(params)}
                     prefix={h + "/submissions?" + params}
                     version={version}
-                  />
-                ) : (
-                  <Training
-                    h={h}
-                    revision={tab === "revision"}
-                    version={version}
-                    ready={status.state === "complete"}
                   />
                 )}
               </Suspense>
@@ -677,7 +684,9 @@ export default function Dashboard({
           <footer className="border-t border-border px-4 py-3 text-xs text-muted sm:px-6">
             <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-2">
               <span>CF Intelligence · Public Codeforces API</span>
-              <a className="underline" href="/privacy">Privacy</a>
+              <a className="underline" href="/privacy">
+                Privacy
+              </a>
               <span>
                 Codeforces may show additional activity. Restricted submissions
                 can change counts and streaks.

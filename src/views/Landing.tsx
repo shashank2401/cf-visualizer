@@ -12,7 +12,7 @@ import {
   Sun,
   Terminal,
 } from "lucide-react";
-import { AccountMenu, Identity } from "../Account";
+import { AccountMenu, Identity, useTrainingHandle } from "../Account";
 import { BrandMark } from "../components/BrandMark";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -36,6 +36,7 @@ export function Landing({
   onToggleTheme: () => void;
 }) {
   const session = useContext(Identity);
+  const training = useTrainingHandle();
   const [mode, setMode] = useState<"single" | "compare">(
     compareMode ? "compare" : "single",
   );
@@ -233,6 +234,13 @@ export function Landing({
               </div>
             </div>
 
+            <a
+              href="/training"
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-4 py-2 text-sm font-medium text-accent hover:bg-accent-soft"
+            >
+              <BookOpen className="h-4 w-4" /> My Training
+              {training ? " · " + training : ""}
+            </a>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-5 text-xs text-muted">
               <span className="inline-flex items-center gap-1.5">
                 <Terminal className="h-3.5 w-3.5 text-accent" />
@@ -241,7 +249,7 @@ export function Landing({
               <span className="inline-flex items-center gap-1.5">
                 <Lock className="h-3.5 w-3.5 text-muted" />
                 {session?.user ? (
-                  "Signed in · private training synced"
+                  "Signed in · private account"
                 ) : session?.enabled ? (
                   <>
                     Sign in with{" "}
@@ -306,7 +314,9 @@ export function Landing({
       <footer className="border-t border-border bg-surface/40">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-muted sm:px-6">
           <span>CF Intelligence · Public Codeforces data</span>
-              <a className="underline" href="/privacy">Privacy</a>
+          <a className="underline" href="/privacy">
+            Privacy
+          </a>
           <span>
             Public API history can omit restricted or unavailable activity.
           </span>

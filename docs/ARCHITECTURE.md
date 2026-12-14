@@ -12,6 +12,23 @@ flowchart LR
   A -->|session owner and version| P[(Private tables in PostgreSQL)]
 ```
 
+## Explore and My Training
+
+`src/main.tsx` routes public `/u/:h` and comparison links to Explore. The public dashboard
+renders Overview, Skills, Contests, Submissions and Compare. It can show the confirmed
+training handle from the session or guest preference. It never mounts a workspace or
+requests training acceptance evidence. Skills can pass a chosen topic with the target
+handle visible. Overview suggestions and contest upsolves stay specific to their profile.
+
+`src/TrainingHub.tsx` resolves identity before mounting a workspace. Today at `/training`
+resumes sessions and opens due reviews. The subpaths `/practice`, `/revision` and
+`/progress` under that root share the same document, including draft notes in memory.
+History and recent counts use existing records. `src/trainingRoutes.ts` limits practice
+links to known modes and bounded tag text. The legacy `/u/:h/practice` and
+`/u/:h/revision` paths enter the training router before public sync. A matching
+selection replaces the URL. A mismatch offers continue or switch. With no selection
+the link only suggests a handle.
+
 ## From search to practice
 
 1. The handle form in src/main.tsx navigates to a shareable URL. src/data.ts posts a sync request, then polls status. Dashboard.tsx keys queries by progress, state and update timestamp so a completed batch can replace a partial view. URL history changes preserve cached data across tabs.
@@ -24,7 +41,7 @@ flowchart LR
 
 ## Storage
 
-server/schema.sql is an idempotent initial migration executed inside server/migrate.ts alongside ordered additive migrations `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, `006-hardening.sql` and `007-sync-retry.sql`. Profiles have a lowercase primary key, `queued_by` admission tracking, and precomputed `peer_stats`. `upstream_state` persists long upstream cooldown deadlines across restarts. The composite submissions key (handle, id) preserves team attribution across users. The (handle, sent DESC, id DESC) index supports stable newest-first pagination. The partial queue index excludes completed rows. Problems store tags, nullable difficulty and optional `type` inside JSONB, with one catalog flag per identity. Contest IDs link rating changes to contests. Timestamps use timestamptz or upstream Unix seconds. Raw validated snapshots avoid many joins while preserving evidence. There is deliberately some duplication between submissions and catalog entries.
+server/schema.sql is an idempotent initial migration executed inside server/migrate.ts alongside ordered additive migrations `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, `006-hardening.sql`, `007-sync-retry.sql` and `008-training-identity.sql`. Profiles have a lowercase primary key, `queued_by` admission tracking, and precomputed `peer_stats`. `upstream_state` persists long upstream cooldown deadlines across restarts. The composite submissions key (handle, id) preserves team attribution across users. The (handle, sent DESC, id DESC) index supports stable newest-first pagination. The partial queue index excludes completed rows. Problems store tags, nullable difficulty and optional `type` inside JSONB, with one catalog flag per identity. Contest IDs link rating changes to contests. Timestamps use timestamptz or upstream Unix seconds. Raw validated snapshots avoid many joins while preserving evidence. There is deliberately some duplication between submissions and catalog entries.
 
 ## REST surface
 
@@ -43,6 +60,8 @@ server/schema.sql is an idempotent initial migration executed inside server/migr
 | POST | /:h/practice | Options + optional fail-closed `exclusions` / `feedbackProfile` (or legacy `exposure`/`feedback`) in (64 KB cap, `413` on over-budget exclusions), V2 recommendation envelope out |
 | GET | /:h/acceptances | First and latest observed OK instants by key in milliseconds |
 | GET | /auth/session, /auth/google, /auth/callback, /auth/github, /auth/github/callback | Session status, sign-in and return |
+| GET | /private/workspaces | Session owner's saved handles, update times and session, active and note counts |
+| PUT | /private/training-handle | Confirm normalized handle with current selection version, return new handle and version |
 | GET, PUT | /private/workspace/:h | Own document and version (25 handles / 5 MB aggregate cap) |
 | PUT, GET, DELETE | /private/settings, /private/export, /private/account | Update, streamed bounded export (`<= 6 MB`) or remove own account |
 | POST | /private/logout, /private/revoke | End one or all sessions |
@@ -106,8 +125,27 @@ Serve dist and the API from a single sleep-capable Node process behind TLS. Run 
 
 ## Workspace lifecycle
 
-The migration runner applies `schema.sql`, `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, `006-hardening.sql` and `007-sync-retry.sql` together in one transaction. Each account has an internal UUID, linked issuer and subject, zero or more sessions and a versioned workspace per normalized handle. Public profiles have no ownership relation to accounts. A guest can open a public profile without creating an identity. See [the sign-in exchange](AUTHENTICATION.md).
+The migration runner applies `schema.sql`, `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, `006-hardening.sql`, `007-sync-retry.sql` and `008-training-identity.sql` together in one transaction. Each account has an internal UUID, linked issuer and subject, zero or more sessions and a versioned workspace per normalized handle. Public profiles have no ownership relation to accounts. A guest can open a public profile without creating an identity. See [the sign-in exchange](AUTHENTICATION.md).
 
-Training.tsx saves a planned session with its options and problem snapshots. A user can start, resume, finish, abandon or remove it. The open session checks public evidence after sync and offers to record new acceptances explicitly without committing unconfirmed detections when updating feedback. Marking work by hand and saving journal drafts are explicit actions. Revision progress and feedback affect future requests via `computeFeedback(doc)`. Switching accounts remounts the private view. Guest import keeps the local copy and merges missing IDs into the signed-in workspace, returning HTTP `422` with exact counts if combined entries exceed caps. Existing cloud settings and notes win conflicts.
+An explicit choice sets `accounts.training_handle` and increments `training_version`
+atomically. Existing accounts begin at null and zero, regardless of `preferred`.
+Neither confirmation nor discovery creates a workspace. The client includes the
+selection version on workspace requests. The server checks the current handle and
+version on reads and under the account lock on writes, independently of the JSONB
+document version. A stale selection, including a switch away and back, returns 409.
+Session and selection changes remount the private tree and abort in-flight work.
+Private documents stay outside the public query cache.
+
+`Training.tsx` waits for complete public history for the chosen handle before generating
+practice. The same handle selects the assessment, rating, history and workspace signals
+via `buildPracticeSignals(doc)`. During active Practice, a public OK after session start
+offers an explicit per-item confirmation. Other edits and session completion never
+record a pending OK. V1 records carry no proof of independent solving.
+
+Guests choose a handle in `cf-training-handle`. Documents use `cf-work:<handle>`
+with `cf-plan:<handle>` as the legacy note fallback. Saving checks the local snapshot
+for conflicting edits. Guest import is explicit for the selected handle, keeps the
+local copy and merges missing IDs into the signed-in workspace. Existing cloud
+settings and notes win conflicts. Over-cap merges return 422 with counts.
 
 server/workspace.ts checks nested records. A row lock on accounts serializes writes and enforces per-account quotas even when a workspace does not exist yet. A stale version returns HTTP 409. Reload before retrying. One JSONB document makes consistent exports and atomic updates simple, with per-document limits (`150` sessions, `500` notes, `500` reviews per note, `4,000` characters per note, `1,000,000` bytes) and per-account limits (`25` handles, `5,000,000` aggregate bytes, streamed `6,000,000`-byte export cap). See [hosting and recovery](SECURITY.md).

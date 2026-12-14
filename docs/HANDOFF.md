@@ -19,6 +19,28 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
+## Training V2 · Milestone 4
+
+Based on `e659367` on `training-v2`. Explore is public. `/training` now hosts
+Today, Practice, Revision & Journal and Progress & History. The chooser lists
+owned workspaces and guest handles separately. Confirmation is explicit even
+with legacy preferences or deep links. M2/M3 inputs follow the selected handle.
+Public OK prompts require a per-item action. V1 workspace JSONB remains unchanged.
+
+- See [identity decisions](TRAINING_V2_REVIEW.md#milestone-4-implementation-decisions)
+  and [migration 008](LAUNCH_CHECKLIST.md#training-identity-rollout-and-rollback).
+  Local populated upgrade and reapplication, lint, strict types, production build,
+  71 Vitest tests, 13 Chromium workflows, audit and diff checks passed. The
+  account workflow also passed after adding the pre-sign-out draft guard.
+- No live provider or production test. External account changes discard unsaved
+  in-memory drafts to isolate sessions. Older clients omit selection versions.
+  No merge or deployment.
+- Next, only when requested, start M5 with dual-reader compatibility tests
+  against saved V1 sessions, notes, guest import and export. Establish outcome
+  semantics before enabling a new writer, adaptive revision or learning metrics.
+  Keep comprehensive independent assessment and recommendation review for the
+  final review phase.
+
 ## Training V2 · Milestones 2 & 3
 
 - Implemented on `training-v2` on top of Milestone 1 (`b636f66`) following
@@ -39,12 +61,6 @@ The release documentation follows that test checkpoint. Inspect the current sour
   Playwright workflows, `pnpm audit` (0 vulnerabilities), and `git diff --check`.
   No persisted workspace schema changes; Milestone 1 sync reliability guarantees
   and all protected branches (`main`, `v2-development`, `training-v2-design`) remain untouched.
-- **Next steps (when requested separately):**
-  1. Milestone 4: Explore vs. My Training navigation restructuring and explicit
-     confirmed training identity.
-  2. Milestone 5: Expanded practice outcomes (`attempted_stuck`, hints, editorial
-     confirmation), adaptive spaced repetition, recurring mistake analytics, and
-     dual-reader V2 workspace persistence.
 
 ## Training V2 · Milestone 1
 
@@ -91,7 +107,7 @@ The release documentation follows that test checkpoint. Inspect the current sour
 
 - `src/main.tsx`, `src/Dashboard.tsx`, `src/views/`, `src/components/ui/` and `src/index.css`
   implement the shell, privacy, analytics, Tailwind v4 and Radix controls. `src/data.ts` owns polling.
-- `src/Account.tsx` and `src/Training.tsx` separate guests from private workspaces. Review
+- `src/Account.tsx`, `src/TrainingHub.tsx` and `src/Training.tsx` separate guest and account data. Review
   `server/auth.ts`, `server/github.ts` and `server/workspace.ts` for session ownership, CSRF,
   provider separation, account quotas and export. Never log secrets, codes or journal contents.
 - `server/start.ts` and `worker.ts` coordinate lifecycle and locks. `sync.ts` publishes staged rows,

@@ -152,6 +152,24 @@ Never clear the queue, terminate unrelated sessions or bypass the lock. Unlockin
 does not work. Reopen the pending handle to wake the worker, verify progress and completion, then
 try one uncached comparison after idle. Expect queue zero, worker idle and no remaining lock.
 
+## Training identity rollout and rollback
+
+For an approved release, verify a restorable backup and apply the normal
+transactional migrations before serving the matching client and API. Allow
+a brief table lock on `accounts`. Migration 008 adds a nullable training handle
+and an integer version defaulting to zero. Reapplication preserves selections.
+There is no preference backfill, workspace rewrite, new worker or polling job.
+
+- Verify an existing account sees its preferred handle as a suggestion and its
+  own saved workspaces in the chooser. Confirm one, switch away and back, and
+  verify the notes, export and session history. Check that a stale tab receives
+  409 and that a guest can still use legacy local data. Refresh older tabs.
+- Prefer a forward fix. If a rollback is necessary, keep the two new columns
+  and restore a matched client and server. Pre-M4 releases ignore the selection,
+  lose its stale-write protection and return to profile-based training. Avoid
+  mixed versions and recheck the selected handle on re-upgrade. Preserve all
+  workspace rows and the existing recovery counters.
+
 ## Training V2 sync recovery
 
 For an approved rollout only, verify a backup and stop the old worker before

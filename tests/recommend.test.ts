@@ -480,6 +480,7 @@ describe("Milestone 3 — /api/:h/practice HTTP contract & fail-closed exclusion
       "005-reliability-perf",
       "006-hardening",
       "007-sync-retry",
+      "008-training-identity",
     ])
       await sql.file("server/" + file + ".sql");
   });

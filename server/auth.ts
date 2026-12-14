@@ -93,18 +93,26 @@ export function google(
   oidc.enableNonRepudiationChecks(config);
   return config;
 }
-export type Account = { preferred: string | null; zone: string; csrf: string };
+export type Account = {
+  preferred: string | null;
+  trainingHandle: string | null;
+  trainingVersion: number;
+  zone: string;
+  csrf: string;
+};
 function digest(req: FastifyRequest) {
   return hash(req.cookies[sid] ?? "");
 }
 async function session(req: FastifyRequest) {
   if (!req.cookies[sid]) return;
   const [row] =
-    await sql`select account,preferred,zone,csrf from sessions join accounts on accounts.id=account where digest=${digest(req)} and expires>now()`;
+    await sql`select account,preferred,training_handle,training_version,zone,csrf from sessions join accounts on accounts.id=account where digest=${digest(req)} and expires>now()`;
   if (!row) return undefined;
   return {
     account: row.account as string,
     preferred: row.preferred as string | null,
+    trainingHandle: row.training_handle as string | null,
+    trainingVersion: row.training_version as number,
     zone: normalizeZone(row.zone as string) ?? "UTC",
     csrf: row.csrf as string,
   };
@@ -130,7 +138,13 @@ export async function auth(
       google: !!provider,
       github: !!gh,
       user: user
-        ? { preferred: user.preferred, zone: user.zone, csrf: user.csrf }
+        ? {
+            preferred: user.preferred,
+            trainingHandle: user.trainingHandle,
+            trainingVersion: user.trainingVersion,
+            zone: user.zone,
+            csrf: user.csrf,
+          }
         : null,
     };
   });
@@ -273,6 +287,30 @@ export async function auth(
         await sql`update accounts set preferred=${body.preferred},zone=${body.zone} where id=${owner(req)}`;
         return { ok: true };
       });
+      privateApi.put("/training-handle", strictPolicy, async (req) => {
+        const choice = z
+          .object({ handle, version: z.int().nonnegative() })
+          .strict()
+          .parse(req.body);
+        const [changed] =
+          await sql`update accounts set training_handle=${choice.handle},
+          training_version=training_version+1
+          where id=${owner(req)} and training_version=${choice.version}
+          returning training_handle as "trainingHandle", training_version as "trainingVersion"`;
+        if (!changed)
+          throw new UserError(
+            409,
+            "Training handle changed. Reload before switching.",
+          );
+        return changed;
+      });
+      privateApi.get("/workspaces", strictPolicy, async (req) => ({
+        workspaces: await sql`select handle,updated,
+          jsonb_array_length(document->'sessions') as sessions,
+          jsonb_array_length(jsonb_path_query_array(document, '$.sessions[*] ? (@.state == "Active")')) as active,
+          (select count(*)::int from jsonb_object_keys(document->'notes')) as notes
+          from workspaces where account=${owner(req)} order by updated desc,handle`,
+      }));
       privateApi.get("/export", strictPolicy, async (req, reply) => {
         const accountId = owner(req);
         const reserved = await sql.reserve();
@@ -286,13 +324,14 @@ export async function auth(
         try {
           await reserved`begin transaction isolation level repeatable read read only`;
           const [acct] =
-            await reserved`select preferred,zone,created,(select coalesce(sum(octet_length(document::text)),0)::bigint from workspaces where account=accounts.id) bytes,(select coalesce(sum(octet_length(handle)+96),0)::bigint from workspaces where account=accounts.id) overhead from accounts where id=${accountId}`;
+            await reserved`select preferred,training_handle,zone,created,(select coalesce(sum(octet_length(document::text)),0)::bigint from workspaces where account=accounts.id) bytes,(select coalesce(sum(octet_length(handle)+96),0)::bigint from workspaces where account=accounts.id) overhead from accounts where id=${accountId}`;
           if (!acct) {
             await finish();
             return reply.code(404).send({ error: "Account not found." });
           }
           const header = JSON.stringify({
             preferred: acct.preferred,
+            trainingHandle: acct.training_handle,
             zone: normalizeZone(acct.zone as string) ?? "UTC",
             created: acct.created,
           });
@@ -357,11 +396,36 @@ export async function auth(
         await sql`delete from accounts where id=${owner(req)}`;
         return reply.clearCookie(sid, options).send({ ok: true });
       });
+      // Keep pre-confirmation legacy document access compatible. Once selected,
+      // fence other handles and reject stale M4 tabs, including A → B → A.
+      function checkTraining(
+        req: FastifyRequest,
+        h: string,
+        row: { training_handle?: unknown; training_version?: unknown },
+      ) {
+        const version = req.headers["x-training-version"];
+        if (
+          (row.training_handle != null || version !== undefined) &&
+          (row.training_handle !== h ||
+            (version !== undefined && String(row.training_version) !== version))
+        )
+          throw new UserError(
+            409,
+            "Training handle changed. Reload to open the current workspace.",
+          );
+      }
       privateApi.get("/workspace/:h", async (req) => {
         const { h } = profileKey.parse(req.params);
         const [row] =
-          await sql`select version,document from workspaces where account=${owner(req)} and handle=${h}`;
-        return row ?? { version: 0, document: { notes: {}, sessions: [] } };
+          await sql`select training_handle,training_version,version,document from accounts
+            left join workspaces on accounts.id=workspaces.account and handle=${h}
+            where accounts.id=${owner(req)}`;
+        if (!row) throw new UserError(401, "Sign in again.");
+        checkTraining(req, h, row);
+        return {
+          version: row.version ?? 0,
+          document: row.document ?? { notes: {}, sessions: [] },
+        };
       });
       privateApi.put(
         "/workspace/:h",
@@ -377,7 +441,10 @@ export async function auth(
             .strict()
             .parse(req.body);
           const result = await sql.begin(async (tx) => {
-            await tx`select id from accounts where id=${owner(req)} for update`;
+            const [account] =
+              await tx`select training_handle,training_version from accounts where id=${owner(req)} for update`;
+            if (!account) throw new UserError(401, "Sign in again.");
+            checkTraining(req, h, account);
             const [row] =
               await tx`select version,document from workspaces where account=${owner(req)} and handle=${h}`;
             if ((row?.version ?? 0) !== version) return;

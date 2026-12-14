@@ -5,6 +5,9 @@ test("real session cookies, guest import, switching, restored notes and deletion
 }) => {
   const alice = randomUUID(),
     bob = randomUUID();
+  await page.route(/\/assets\/[\w.-]+\.(?:js|css|woff2)$/, (route) =>
+    route.fulfill({ path: "dist" + new URL(route.request().url()).pathname }),
+  );
   await page.goto("/");
   await page.getByRole("button", { name: "Guest" }).click();
   await expect(page.getByText("Continue with Google")).toHaveAttribute(
@@ -26,11 +29,11 @@ test("real session cookies, guest import, switching, restored notes and deletion
       }),
     ),
   );
-  await page.route("**/api/sample/*", (route) => {
+  await page.route("**/api/{sample,alt}/*", (route) => {
     const status = {
       state: "complete",
       progress: 0,
-      info: { handle: "sample" },
+      info: { handle: new URL(route.request().url()).pathname.split("/")[2] },
       updated: "2026-01-01",
     };
     return route.fulfill({
@@ -39,12 +42,22 @@ test("real session cookies, guest import, switching, restored notes and deletion
         : status,
     });
   });
-  async function login(subject: string) {
+  async function login(subject: string, returning = false) {
     await page.goto("/fixture/" + subject);
     await page.getByLabel("Preferred handle").fill("sample");
     await page.getByText("Save settings").click();
     await page.waitForURL("http://127.0.0.1:3187/");
     await page.goto("/u/sample/revision");
+    if (!returning) {
+      await expect(page.getByLabel("Codeforces training handle")).toHaveValue(
+        "sample",
+      );
+      await expect(page.getByText("Import guest data")).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Confirm training handle" })
+        .click();
+    }
+    await page.waitForURL("**/training/revision");
   }
   async function remove() {
     await page.getByRole("button", { name: "Account" }).click();
@@ -59,8 +72,27 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await page.getByText("Import guest data").click();
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Private draft");
   await page.getByLabel("Mistake journal").fill("Cloud only");
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByText("Sign out", { exact: true }).click();
+  await expect(page.getByText(/Finish saving or discard/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Mistake journal")).toHaveValue("Cloud only");
   await page.getByText("Save note").click();
   await expect(page.getByText("Save note")).toBeDisabled();
+  await page.getByRole("link", { name: "Switch handle" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Your saved workspaces" }),
+  ).toBeVisible();
+  await page.getByLabel("Codeforces training handle").fill("alt");
+  await page.getByRole("button", { name: "Confirm switch" }).click();
+  await expect(
+    page.getByText("No saved problems in revision yet"),
+  ).toBeVisible();
+  await expect(page.getByText("Import guest data")).toHaveCount(0);
+  await page.getByRole("link", { name: "Switch handle" }).click();
+  await page.getByRole("button", { name: /sample.*1 note/ }).click();
+  await page.getByRole("button", { name: "Confirm switch" }).click();
+  await expect(page.getByLabel("Mistake journal")).toHaveValue("Cloud only");
   await page.getByRole("button", { name: "Account" }).click();
   await page.getByText("Sign out", { exact: true }).click();
   await page.waitForURL("http://127.0.0.1:3187/");
@@ -69,7 +101,7 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await expect(page.getByText("Import guest data")).toBeVisible();
   await expect(page.getByLabel("Mistake journal")).toHaveCount(0);
   await remove();
-  await login(alice);
+  await login(alice, true);
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Cloud only");
   await remove();
 });

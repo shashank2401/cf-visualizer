@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookmarkCheck,
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { modes } from "./modes";
 import { useData } from "./data";
+import { drillOptions, type Section } from "./trainingRoutes";
 import { Clock, Identity, privateRequest } from "./Account";
 import { calendar, shift } from "./calendar";
 import {
@@ -34,7 +35,7 @@ import type {
   RecommendationItemV2,
   RecommendResultV2,
 } from "../server/recommend";
-import { cn } from "./lib/utils";
+import { cn, navigate } from "./lib/utils";
 import { ProblemLink, RatingPill } from "./components/ProblemLink";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -125,51 +126,19 @@ function sessionBadgeVariant(
 
 export default function Training({
   h,
-  revision,
+  section,
   ready,
   version,
 }: {
   h: string;
-  revision: boolean;
+  section: Section;
   ready: boolean;
   version: string;
 }) {
-  const identity = useContext(Identity);
-  if (!identity) {
-    return (
-      <Card>
-        <CardContent className="flex items-center justify-between gap-3 py-6 text-xs text-muted">
-          <span>Checking workspace access…</span>
-          <Button size="sm" onClick={() => location.reload()}>
-            Retry
-          </Button>
-        </CardContent>
-      </Card>
-    );
-  }
-  return (
-    <WorkspaceView
-      key={h}
-      h={h}
-      revision={revision}
-      ready={ready}
-      version={version}
-    />
-  );
-}
-
-function WorkspaceView({
-  h,
-  revision,
-  ready,
-  version,
-}: {
-  h: string;
-  revision: boolean;
-  ready: boolean;
-  version: string;
-}) {
-  const { user } = useContext(Identity)!;
+  // The parent keys this subtree by session, selection version and handle.
+  // A background preferences refresh must not replace a loaded document.
+  const identity = useContext(Identity)!;
+  const [user] = useState(identity.user);
   const zone = useContext(Clock);
   const day = calendar(zone);
   const storage = "cf-work:" + h.toLowerCase();
@@ -189,30 +158,59 @@ function WorkspaceView({
   const [error, fail] = useState("");
   const [imported, mark] = useState(false);
   const [selected, select] = useState("");
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [controller] = useState(() => new AbortController());
   const [revFilter, setRevFilter] = useState<
     "all" | "due" | "upcoming" | "reviewed"
   >("all");
-
+  const doc = snapshot?.document ?? empty();
+  const plan =
+    doc.sessions.find((s) => s.id === selected) ??
+    doc.sessions.find((s) => s.state === "Active") ??
+    doc.sessions[0];
+  const dirty = Object.keys(drafts).some(
+    (k) => doc.notes[k] && drafts[k] !== doc.notes[k].note,
+  );
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    const block = (event: Event) => event.preventDefault();
+    window.addEventListener("cf-before-account-change", block);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("cf-before-account-change", block);
+    };
+  }, [dirty, busy]);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const endpoint = "workspace/" + h;
   const { data: evidence } = useData<Evidence>(
     h + "/acceptances",
     version,
-    ready,
+    ready && section === "practice" && plan?.state === "Active",
   );
 
   useEffect(() => {
-    if (!user) return;
-    let live = true;
-    privateRequest<Snapshot>(user, endpoint)
-      .then((s) => {
-        if (live) set(s);
-      })
-      .catch((e) => fail(e.message));
-    return () => {
-      live = false;
-    };
-  }, [user, endpoint]);
+    if (user) {
+      privateRequest<Snapshot>(
+        user,
+        endpoint,
+        "GET",
+        undefined,
+        controller.signal,
+      )
+        .then((s) => {
+          if (!controller.signal.aborted) set(s);
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted) fail(e.message);
+        });
+    }
+    return () => controller.abort();
+  }, [user, endpoint, controller]);
 
   async function write(document: Workspace, importGuest = false) {
     if (!snapshot || busy) return;
@@ -221,20 +219,36 @@ function WorkspaceView({
     try {
       if (user) {
         set(
-          await privateRequest<Snapshot>(user, endpoint, "PUT", {
-            document,
-            version: snapshot.version,
-            importGuest,
-          }),
+          await privateRequest<Snapshot>(
+            user,
+            endpoint,
+            "PUT",
+            {
+              document,
+              version: snapshot.version,
+              importGuest,
+            },
+            controller.signal,
+          ),
         );
       } else {
-        if (!workspace.safeParse(document).success) {
+        const checked = workspace.safeParse(document);
+        if (!checked.success) {
           throw Error(
             "Cannot save this workspace. Check the limits of 150 sessions, 500 saved problems and 4,000 characters per note.",
           );
         }
-        localStorage.setItem(storage, JSON.stringify(document));
-        set({ document, version: snapshot.version + 1 });
+        if (
+          JSON.stringify(workspace.parse(guestData(storage))) !==
+          JSON.stringify(snapshot.document)
+        ) {
+          throw Error(
+            "Guest workspace changed in another tab. Reload before saving.",
+          );
+        }
+        const next = checked.data;
+        localStorage.setItem(storage, JSON.stringify(next));
+        set({ document: next, version: snapshot.version + 1 });
       }
       if (importGuest) mark(true);
     } catch (e) {
@@ -261,8 +275,13 @@ function WorkspaceView({
     );
   }
 
-  const doc = snapshot.document;
-  const plan = doc.sessions.find((s) => s.id === selected) ?? doc.sessions[0];
+  const nextSession =
+    doc.sessions.find((s) => s.state === "Active") ??
+    doc.sessions.find((s) => s.state === "Planned");
+  function openPlan(s?: Plan) {
+    select(s?.id ?? "");
+    navigate("/training/practice");
+  }
   const notes = Object.values(doc.notes).sort((a, b) => a.due - b.due);
   const now = Date.now();
   const week = shift(day(now / 1000), -6);
@@ -317,13 +336,10 @@ function WorkspaceView({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg">
               <span>{user ? "Private workspace" : "Guest workspace"}</span>
-              <span className="font-mono text-xs font-normal text-muted">
-                · {h}
-              </span>
             </div>
             <p className="text-xs text-muted">
               {user
-                ? "Saved to your account. Public activity belongs to this unverified handle."
+                ? "Saved to your account across devices."
                 : "Saved only in this browser. Other users of this browser can read it."}
             </p>
           </div>
@@ -340,6 +356,12 @@ function WorkspaceView({
         </div>
       </div>
 
+      {dirty && (
+        <p role="status" className="text-xs text-warning">
+          Unsaved journal edits · Save or discard them in Revision before
+          switching handles or accounts.
+        </p>
+      )}
       {error && (
         <ErrorState message={error} onRetry={() => location.reload()} />
       )}
@@ -367,7 +389,110 @@ function WorkspaceView({
         )}
 
       <fieldset disabled={busy} className="min-w-0 border-0 p-0 m-0 space-y-4">
-        {revision ? (
+        {section === "today" ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle>
+                  {nextSession
+                    ? nextSession.state + " session"
+                    : "Next practice"}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-sm text-muted">
+                  {nextSession
+                    ? nextSession.settings.mode +
+                      " · " +
+                      nextSession.items.filter((i) => i.done).length +
+                      " of " +
+                      nextSession.items.length +
+                      " complete · " +
+                      nextSession.settings.minutes +
+                      " min budget"
+                    : "Build a set from your public history and saved practice feedback."}
+                </p>
+                <Button variant="primary" onClick={() => openPlan(nextSession)}>
+                  <Play className="h-4 w-4" />
+                  {nextSession?.state === "Active"
+                    ? "Resume session"
+                    : nextSession
+                      ? "Open planned session"
+                      : "Plan practice"}
+                </Button>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>Revision queue</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-sm text-muted">
+                  {notes.length
+                    ? dueNotes.length +
+                      " due now · " +
+                      upcomingNotes.length +
+                      " upcoming"
+                    : "Save a practice problem to start your journal."}
+                </p>
+                <Button
+                  onClick={() => {
+                    setRevFilter(dueNotes.length ? "due" : "all");
+                    navigate("/training/revision");
+                  }}
+                >
+                  <CalendarClock className="h-4 w-4" />
+                  {dueNotes.length ? "Review due problems" : "Open journal"}
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        ) : section === "progress" ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Session history · {doc.sessions.length}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {!doc.sessions.length ? (
+                <EmptyState
+                  title="No sessions saved yet"
+                  description="Save a practice set to track its status and completed problems here."
+                  action={
+                    <Button onClick={() => openPlan()}>Plan practice</Button>
+                  }
+                />
+              ) : (
+                <ul className="divide-y divide-border">
+                  {doc.sessions.map((s) => (
+                    <li
+                      key={s.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 font-medium">
+                          {s.settings.mode}
+                          <Badge variant={sessionBadgeVariant(s.state)}>
+                            {s.state}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted">
+                          {new Date(s.created).toLocaleString(undefined, {
+                            timeZone: zone,
+                          })}{" "}
+                          · {s.items.filter((i) => i.done).length} /{" "}
+                          {s.items.length} complete
+                        </p>
+                      </div>
+                      <Button size="sm" onClick={() => openPlan(s)}>
+                        Open session
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        ) : section === "revision" ? (
           <>
             {/* Revision Summary & Filter Strip */}
             <Card>
@@ -433,6 +558,10 @@ function WorkspaceView({
                   <Journal
                     key={id(n.p)}
                     note={n}
+                    draft={drafts[id(n.p)] ?? n.note}
+                    edit={(value) =>
+                      setDrafts((old) => ({ ...old, [id(n.p)]: value }))
+                    }
                     zone={zone}
                     now={now}
                     save={(next) => {
@@ -494,7 +623,7 @@ function WorkspaceView({
                     key={plan.id}
                     value={plan}
                     update={update}
-                    evidence={evidence}
+                    evidence={ready ? evidence : undefined}
                   />
                 </CardContent>
 
@@ -512,8 +641,8 @@ function WorkspaceView({
                       <DialogTitle>Delete this training session?</DialogTitle>
                       <DialogDescription>
                         This removes the session from your workspace history.
-                        Any saved problems and mistake journal notes will
-                        remain intact.
+                        Any saved problems and mistake journal notes will remain
+                        intact.
                       </DialogDescription>
                     </DialogHeader>
                     <div className="mt-5 flex items-center justify-end gap-2">
@@ -547,7 +676,13 @@ function WorkspaceView({
 
             {/* Practice Session Builder */}
             {ready ? (
-              <Generator h={h} doc={doc} save={write} select={select} />
+              <Generator
+                key={location.search}
+                h={h}
+                doc={doc}
+                save={write}
+                select={select}
+              />
             ) : (
               <EmptyState
                 title="Session generation requires a complete public history"
@@ -578,13 +713,16 @@ function Session({
   }, [s.state]);
 
   const closed = !!s.ended;
-  const items = s.items.map((item) => {
-    const ac = evidence?.[id(item.p)];
-    return !closed && !item.done && ac && ac[0] > s.created
-      ? { ...item, method: "Public AC" as const, done: ac[0] }
-      : item;
-  });
-  const detected = items.some((item, i) => item !== s.items[i]);
+  const items = s.items;
+  function candidate(item: Plan["items"][number]) {
+    const accepted = evidence?.[id(item.p)];
+    if (closed || s.state !== "Active" || item.done || !s.started || !accepted)
+      return;
+    // A repeat solve can have a lifetime first OK before this session.
+    const [first, latest] = accepted;
+    if (first > s.started) return first;
+    if (latest > s.started) return latest;
+  }
   const done = items.filter((i) => i.done).length;
   const pct = items.length ? Math.round((done / items.length) * 100) : 0;
   const elapsed = s.started
@@ -621,24 +759,11 @@ function Session({
           />
         </div>
         <p className="text-[11px] text-muted">
-          Elapsed session time includes breaks. Public AC means a first public
-          acceptance after assignment and cannot verify independent work.
+          Elapsed time includes breaks. A public acceptance does not prove who
+          solved a problem or whether they used help. Confirm only your own
+          work.
         </p>
       </div>
-
-      {detected && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-positive/30 bg-positive-soft px-3.5 py-2.5 text-xs text-fg">
-          <span>New public acceptances detected for this session.</span>
-          <Button
-            size="xs"
-            variant="primary"
-            onClick={() => void update({ ...s, items })}
-          >
-            <Check className="h-3.5 w-3.5" />
-            Save detected acceptances
-          </Button>
-        </div>
-      )}
 
       {/* Session Problem List */}
       <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
@@ -663,6 +788,22 @@ function Session({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {candidate(item) && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                  Public AC detected
+                  <Button
+                    size="xs"
+                    onClick={() =>
+                      void patch(i, {
+                        done: candidate(item),
+                        method: "Public AC",
+                      })
+                    }
+                  >
+                    Confirm my solve
+                  </Button>
+                </div>
+              )}
               {item.done ? (
                 <Badge
                   variant={item.method === "Editorial" ? "warning" : "positive"}
@@ -785,15 +926,15 @@ function Generator({
   save: (d: Workspace) => Promise<void>;
   select: (id: string) => void;
 }) {
-  const topic = new URLSearchParams(location.search).get("topic");
-  const [options, configure] = useState({
+  const drill = drillOptions(location.search);
+  const [options, configure] = useState<Options>({
     ...defaults,
     ...doc.settings,
-    ...(location.search.includes("mode=Upsolve")
-      ? { mode: "Upsolve" as const }
-      : {}),
-    ...(topic ? { topic, mode: "Balanced" as const } : {}),
+    ...(drill.topic ? { mode: "Balanced" as const } : {}),
+    ...drill,
   });
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const [result, show] = useState<Result>();
   const [message, tell] = useState("");
   const [reveal, toggle] = useState(false);
@@ -803,12 +944,17 @@ function Generator({
   const [loading, setLoading] = useState(false);
 
   function change(fields: Partial<Options>) {
+    request.current?.abort();
+    setLoading(false);
     configure({ ...options, ...fields });
     show(undefined);
     tell("");
   }
 
   async function generate(overrideOptions?: Options) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     const activeOptions = overrideOptions ?? options;
     setLoading(true);
     tell("");
@@ -820,6 +966,8 @@ function Generator({
         buildPracticeSignals(doc);
       const res = await fetch("/api/" + h + "/practice", {
         method: "POST",
+        signal: controller.signal,
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           options: activeOptions,
@@ -830,11 +978,11 @@ function Generator({
       });
       const data = await res.json();
       if (!res.ok) throw Error(data.error);
-      show(data);
+      if (!controller.signal.aborted) show(data);
     } catch (e) {
-      tell((e as Error).message);
+      if (!controller.signal.aborted) tell((e as Error).message);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -1061,7 +1209,11 @@ function Generator({
                       {act.label}
                     </Button>
                   ))}
-                  <Button size="xs" variant="ghost" onClick={() => change(defaults)}>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => change(defaults)}
+                  >
                     Reset filters
                   </Button>
                 </div>
@@ -1224,22 +1376,21 @@ function Generator({
 }
 
 function Journal({
+  draft,
+  edit,
   note: n,
   save,
   zone,
   now,
 }: {
+  draft: string;
+  edit: (value: string) => void;
   note: Note;
   save: (value: Note | null) => Promise<void>;
   zone: string;
   now: number;
 }) {
-  const [draft, edit] = useState(n.note);
   const [showHistory, setShowHistory] = useState(false);
-
-  useEffect(() => {
-    edit(n.note);
-  }, [n.note]);
 
   const isDue = n.due <= now;
   const dirty = draft !== n.note;
@@ -1341,6 +1492,11 @@ function Journal({
               <Save className="h-3 w-3" />
               Save note
             </Button>
+            {dirty && (
+              <Button size="xs" variant="ghost" onClick={() => edit(n.note)}>
+                Discard edit
+              </Button>
+            )}
             <Button
               size="xs"
               variant="primary"

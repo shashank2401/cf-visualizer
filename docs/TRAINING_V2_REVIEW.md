@@ -202,6 +202,23 @@ session-derived ownership, version checks, Origin, CSRF and no-store.
 Test T8–T10 plus delayed responses, legacy links and shared devices.
 Defer workspace deletion and multi-handle aggregation.
 
+### Milestone 4 implementation decisions
+
+- Confirmation records intent after syntax validation. Normal on-demand sync
+  checks availability. A failed lookup keeps saved work accessible and offers
+  retry or switch. Generation and public evidence require complete history.
+- The account selection has its own version so returning to the same handle
+  cannot revive an old client's versioned write. Legacy headerless access
+  remains account-scoped and respects an existing selection. See
+  [authentication](AUTHENTICATION.md) for compatibility limits.
+- An explicit Skills action can carry a topic into the named personal workspace.
+  It transfers no other profile's rating, gaps, feedback or contest history.
+- For M4, a public OK strictly after start prompts confirmation for that item
+  only. Ignoring it records nothing. Assistance choices, dismissal persistence,
+  adaptive scheduling, new measurements and the V2 document writer in section 5
+  remain deferred to M5. V1 completion still means assistance is unknown unless
+  explicitly recorded.
+
 ## 5 · Practice, compatibility and feedback
 
 - Planned → Active → Completed, or abandon from either open state.

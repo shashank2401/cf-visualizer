@@ -2,6 +2,28 @@
 
 Authentication answers “Who returned from the provider?” Authorization answers “Which records can this session access?” A signed-in user can study any public handle. Entering that handle proves nothing about who controls it. Different accounts can independently train against the same profile.
 
+## Training identity
+
+The session exposes `trainingHandle` and `trainingVersion` separately from the
+optional preferred profile. Only an explicit confirmation updates the account.
+The session identifies the owner for discovery, selection, import and document
+access. Private writes require a matching Origin and CSRF token. The client
+also sends its session token for CSRF checks on private reads so a different
+cookie cannot load another account's document into a stale tab.
+
+The current client always sends `x-training-version` for workspace reads and
+writes. For compatibility, clients omitting this header can access their own
+per-handle workspaces before first confirmation. After confirmation even those
+clients are restricted to the selected handle. Only versioned clients detect
+a switch away and back. Export still includes all owned documents plus the
+confirmed handle. Account deletion leaves browser guest data intact.
+
+Local navigation warns about pending edits. Account actions check for edits
+before sending a request. A change broadcast from another tab invalidates the
+old session immediately and clears in-memory drafts. Save before switching
+accounts or handles elsewhere. Tabs recheck the session on focus. Guest data
+is visible to other users of that browser.
+
 ## Google setup
 
 1. Start with the database and install instructions in README. Without both Google variables, Google is disabled. Without either complete provider pair the app runs in guest mode. Disabling the provider alone does not revoke pre-existing sessions.

@@ -16,19 +16,20 @@ export function Privacy() {
       <section>
         <h2 className="text-lg font-semibold">Using this browser</h2>
         Guest notes, saved problems and sessions stay in this browser unless you
-        import them. Recent searches and display settings can also remain here.
-        Anyone using this browser profile may see local data. Clear site data to
-        remove it. Practice requests send settings, recent assignment
-        identifiers and a feedback score to rank problems.
+        import them. The guest training handle, recent searches and display
+        settings can also remain here. Anyone using this browser profile may see
+        local data. Clear site data to remove it. Practice requests send
+        settings, assignment and completion identifiers and feedback summaries
+        to rank problems.
       </section>
       <section>
         <h2 className="text-lg font-semibold">Optional sign-in</h2>
         When available, GitHub or Google confirms your identity. We store the
         provider and its stable account identifier. We discard provider tokens
         after sign-in. We use temporary sign-in cookies and a session cookie
-        lasting up to 14 days. Signed-in preferences, training, reviews and
-        notes are stored in our database. Import leaves your guest copy in
-        place.
+        lasting up to 14 days. Signed-in preferences, the confirmed training
+        handle, sessions, reviews and notes are stored in our database. Import
+        leaves your guest copy in place.
       </section>
       <section>
         <h2 className="text-lg font-semibold">

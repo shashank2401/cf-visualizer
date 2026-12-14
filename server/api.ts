@@ -458,6 +458,7 @@ export async function app(
     },
     async (req, reply) => {
       const { h } = params.parse(req.params);
+      reply.header("Cache-Control", "private, no-store");
       const { options, exposure, feedback, feedbackProfile, exclusions } = z
         .object({
           options: settings,

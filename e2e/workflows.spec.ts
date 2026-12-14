@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { analyze, forensic, recommend } from "../server/analytics";
 import type { Sub } from "../server/cf";
 // Isolated fixtures. No live API requests during CI.
@@ -17,6 +17,14 @@ const sub: Sub = {
   programmingLanguage: "Rust",
   verdict: "WRONG_ANSWER",
 };
+async function enterPractice(page: Page) {
+  await page
+    .getByRole("navigation", { name: "Explore navigation" })
+    .getByRole("link", { name: /My Training/ })
+    .click();
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await page.getByRole("link", { name: "Practice", exact: true }).click();
+}
 test.beforeEach(async ({ page }) => {
   // Routing disables Chromium's HTTP cache. Reuse the built assets locally so
   // repeated fixture navigations do not exhaust the shared loopback quota.
@@ -67,14 +75,15 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await expect(page.getByText("Low evidence", { exact: true })).toBeVisible();
   await page.locator("nav").getByText("contests").click();
   await expect(page.getByText(/1 failed/)).toBeVisible();
-  await page.locator("nav").getByText("practice").click();
+  await enterPractice(page);
   await page.getByText("Generate session").click();
   await page.getByText("+ Save").click();
-  await page.locator("nav").getByText("revision").click();
+  await page.getByRole("link", { name: "Revision & Journal" }).click();
   await page.getByLabel("Mistake journal").fill("Check bounds");
   await page.getByRole("button", { name: "Complete" }).click();
   await page.reload();
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Check bounds");
+  await page.getByRole("link", { name: "Explore", exact: true }).click();
   await page.locator("nav").getByText("compare").click();
   await page.getByLabel("Peer handle").fill("second");
   await page.getByText("Compare profiles").click();
@@ -119,7 +128,7 @@ test("uses date boundaries, hides tags and resumes training", async ({
   await page.getByLabel("From", { exact: true }).fill("2024-01-01");
   await page.getByLabel("To", { exact: true }).fill("2024-01-31");
   await expect(page.getByText(/Inclusive dates in Asia/)).toBeVisible();
-  await page.locator("nav").getByText("practice").click();
+  await enterPractice(page);
   await page.getByText("Generate session").click();
   await expect(page.getByText("math", { exact: false })).toHaveCount(0);
   await page.getByText("Reveal tags & evidence").click();
@@ -148,7 +157,7 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
   await expect(page).toHaveURL(/\/u\/second/);
 
   // Practice session deletion uses accessible Radix confirmation dialog (no window.confirm)
-  await page.locator("nav").getByText("practice").click();
+  await enterPractice(page);
   await page.getByText("Generate session").click();
   await page.getByText("+ Save").click();
   await page.getByText("Save session").click();
@@ -160,7 +169,7 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
   await expect(page.getByText("My sessions")).toHaveCount(0);
 
   // Revision Due / Upcoming filter buttons work without errors
-  await page.locator("nav").getByText("revision").click();
+  await page.getByRole("link", { name: "Revision & Journal" }).click();
   await expect(
     page.getByRole("button", { name: /Due now \(1\)/ }),
   ).toBeVisible();
@@ -325,7 +334,8 @@ test("shows structured recommendation diagnostics with one-click recovery and pe
           insufficientSkillEvidence: true,
           noConfirmedWeaknesses: true,
           bottleneck: "partial_pool",
-          explanation: "Found 1 of 4 matching problems under your active constraints.",
+          explanation:
+            "Found 1 of 4 matching problems under your active constraints.",
           suggestedActions: [],
         },
         items: recommend([sub], [], undefined, "Retry"),
@@ -334,6 +344,7 @@ test("shows structured recommendation diagnostics with one-click recovery and pe
   });
 
   await page.goto("/u/sample/practice");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByLabel("Fresh only").check();
   await page.getByRole("button", { name: "Generate session" }).click();
@@ -346,4 +357,252 @@ test("shows structured recommendation diagnostics with one-click recovery and pe
   // Per-item reveal exposes tags and rationale
   await page.getByLabel("Reveal tags for problem 1").click();
   await expect(page.getByText(/math ·/)).toBeVisible();
+});
+
+test("keeps public scouting out of guest training and requires an explicit per-item acceptance", async ({
+  page,
+}) => {
+  const trainingCalls: string[] = [];
+  page.on("request", (r) => {
+    if (
+      /\/(acceptances|practice)$|\/api\/private\//.test(r.url()) &&
+      r.url().includes("/api/")
+    )
+      trainingCalls.push(new URL(r.url()).pathname);
+  });
+  await page.goto("/training");
+  await page.getByLabel("Codeforces training handle").fill("bad/name");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await expect(page.getByRole("alert")).toContainText("letters");
+  await page.getByLabel("Codeforces training handle").fill("Sample");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await expect(page.getByText("Training with", { exact: false })).toContainText(
+    "sample",
+  );
+  await page.goto("/u/second/skills");
+  await expect(page.getByText("Low evidence", { exact: true })).toBeVisible();
+  expect(trainingCalls).toEqual([]);
+  expect(
+    await page.evaluate(() => localStorage.getItem("cf-training-handle")),
+  ).toBe("sample");
+  await page.goto("/u/second/practice?topic=math&mode=Speed&extra=ignore");
+  await expect(page.getByRole("alert")).toContainText(
+    "This link is for second",
+  );
+  await page.getByRole("link", { name: "Continue with sample" }).click();
+  await expect(page).toHaveURL(/\/training\/practice\?topic=math&mode=Speed$/);
+  await expect(page.getByPlaceholder("Any tag")).toHaveValue("math");
+  const request = page.waitForRequest("**/api/sample/practice");
+  await page.getByText("Generate session").click();
+  expect((await request).postDataJSON().options).toMatchObject({
+    topic: "math",
+    mode: "Speed",
+  });
+  await page.getByText("Save session").click();
+  await page.route("**/api/sample/acceptances", (route) => {
+    const t = Date.now() + 1000;
+    return route.fulfill({ json: { "1/A": [t, t] } });
+  });
+  await page.getByText("Start practice").click();
+  await expect(
+    page.getByText("Public AC detected", { exact: false }),
+  ).toBeVisible();
+  await expect(page.getByText("0 / 1 complete")).toBeVisible();
+  await page.getByLabel("Difficulty feedback 1").selectOption("Hard");
+  await page.getByRole("link", { name: "Today" }).click();
+  await expect(page.getByText("Resume session")).toBeVisible();
+  await page.getByText("Resume session").click();
+  await page.getByText("Finish session").click();
+  await expect(page.getByText("0 / 1 complete")).toBeVisible();
+  expect(trainingCalls).toEqual([
+    "/api/sample/practice",
+    "/api/sample/acceptances",
+  ]);
+  await page.getByRole("link", { name: "Progress & History" }).click();
+  await expect(page.getByText("Completed", { exact: true })).toBeVisible();
+});
+
+test("switches guest workspaces on mobile and preserves legacy notes and drafts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "cf-plan:sample",
+      JSON.stringify({
+        "1/A": {
+          p: { contestId: 1, index: "A", name: "Legacy", tags: [] },
+          note: "A only",
+          mistake: "Other",
+          assisted: false,
+          stage: 0,
+          due: 0,
+        },
+      }),
+    );
+  });
+  await page.goto("/u/sample/revision");
+  await expect(page.getByLabel("Mistake journal")).toHaveCount(0);
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await expect(page.getByLabel("Mistake journal")).toHaveValue("A only");
+  await page.getByLabel("Mistake journal").fill("An unsaved draft");
+  await page.getByRole("link", { name: "Today" }).click();
+  await page.getByText("Review due problems").click();
+  await expect(page.getByLabel("Mistake journal")).toHaveValue(
+    "An unsaved draft",
+  );
+  await page.getByText("Save note").click();
+  await expect(page.getByText("Save note")).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    375,
+  );
+  await page.getByRole("link", { name: "Switch handle" }).click();
+  await page.getByLabel("Codeforces training handle").fill("second");
+  await page.getByRole("button", { name: "Confirm switch" }).click();
+  await expect(
+    page.getByText("No saved problems in revision yet"),
+  ).toBeVisible();
+  await page.goto("/u/sample/revision");
+  await page.getByRole("button", { name: "Confirm switch" }).click();
+  await page.waitForURL("**/training/revision");
+  await page.reload();
+  await expect(page.getByLabel("Mistake journal")).toHaveValue(
+    "An unsaved draft",
+  );
+  await page.goto("/u/sample/practice?mode=unknown&topic=%3Cinvalid%3E");
+  await expect(page).toHaveURL(/\/training\/practice$/);
+  await expect(page.getByPlaceholder("Any tag")).toHaveValue("");
+});
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+test("drops late workspace responses across account changes, even on the same handle", async ({
+  page,
+}) => {
+  let user: {
+    csrf: string;
+    trainingHandle: string;
+    trainingVersion: number;
+    zone: string;
+    preferred: null;
+  } | null = {
+    csrf: "first",
+    trainingHandle: "sample",
+    trainingVersion: 1,
+    zone: "UTC",
+    preferred: null,
+  };
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({ json: { user, enabled: true } }),
+  );
+  const first = gate();
+  const release = gate();
+  const finished = gate();
+  await page.route("**/api/private/workspace/sample", async (route) => {
+    const old = route.request().headers()["x-csrf"] === "first";
+    if (old) {
+      first.resolve();
+      await release.promise;
+    }
+    await route.fulfill({
+      json: {
+        version: 1,
+        document: {
+          sessions: [],
+          notes: {
+            "1/A": {
+              p: { contestId: 1, index: "A", name: "Test", tags: [] },
+              note: old ? "Old account" : "Current account",
+              mistake: "Other",
+              assisted: false,
+              stage: 0,
+              due: 0,
+            },
+          },
+        },
+      },
+    });
+    if (old) finished.resolve();
+  });
+  const notify = () =>
+    page.evaluate(() => {
+      const c = new BroadcastChannel("cf-account");
+      c.postMessage("changed");
+      c.close();
+    });
+  await page.goto("/training/revision");
+  await first.promise;
+  user = { ...user, csrf: "second" };
+  await notify();
+  await expect(page.getByLabel("Mistake journal")).toHaveValue(
+    "Current account",
+  );
+  release.resolve();
+  await finished.promise;
+  await expect(page.getByLabel("Mistake journal")).toHaveValue(
+    "Current account",
+  );
+  user = null;
+  await notify();
+  await expect(page.getByText("Choose your training handle")).toBeVisible();
+  await expect(page.getByLabel("Mistake journal")).toHaveCount(0);
+});
+
+test("switching away from an active guest session cancels the old generation and preserves private exclusions", async ({
+  page,
+}) => {
+  const generating = gate();
+  const release = gate();
+  let calls = 0;
+  await page.route("**/api/sample/practice", async (route) => {
+    if (++calls !== 2) return route.fallback();
+    generating.resolve();
+    await release.promise;
+    await route.fallback();
+  });
+  await page.goto("/u/sample/practice");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await page.getByText("Generate session").click();
+  await page.getByText("Save session").click();
+  await page.getByText("Start practice").click();
+  await page.getByText("Generate session").click();
+  await generating.promise;
+  const tab = await page.context().newPage();
+  await tab.route("**/api/**", (route) =>
+    route.fulfill({ json: { user: null } }),
+  );
+  await tab.goto("/training?switch=1");
+  await tab.getByLabel("Codeforces training handle").fill("second");
+  await tab.getByRole("button", { name: "Confirm switch" }).click();
+  await expect(page.getByText(/Training with second/)).toBeVisible();
+  release.resolve();
+  await tab.close();
+  await expect(page.getByText("My sessions")).toHaveCount(0);
+  const request = page.waitForRequest("**/api/second/practice");
+  await page.getByText("Generate session").click();
+  expect((await request).postDataJSON().exclusions.openIds).toEqual([]);
+  await page.goto("/u/sample/practice");
+  await page.getByRole("button", { name: "Confirm switch" }).click();
+  await expect(page.getByText("Mark solved")).toBeVisible();
+  const retry = page.waitForRequest("**/api/sample/practice");
+  await page.getByText("Generate session").click();
+  expect((await retry).postDataJSON().exclusions.openIds).toEqual(["1/A"]);
+  // A previously solved item may also have a new OK during this session.
+  await page.route("**/api/sample/acceptances", (route) =>
+    route.fulfill({ json: { "1/A": [1000, Date.now()] } }),
+  );
+  await page.reload();
+  await expect(page.getByText("Previously solved")).toBeVisible();
+  await expect(page.getByText("0 / 1 complete")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm my solve" }).click();
+  await page.reload();
+  await expect(page.getByText("1 / 1 complete")).toBeVisible();
+  await expect(page.getByText("Public AC", { exact: true })).toBeVisible();
 });
