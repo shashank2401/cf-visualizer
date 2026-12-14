@@ -10,7 +10,7 @@
     "build": "vite build",
     "lint": "eslint .",
     "typecheck": "tsc",
-    "test": "vitest run tests",
+    "test": "vitest run --no-file-parallelism tests",
     "e2e": "playwright test e2e"
   },
   "dependencies": {
