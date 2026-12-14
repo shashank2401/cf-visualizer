@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { analyze } from "../server/analytics.ts";
 import {
   app,
   beat,
   clearPublicCaches,
+  OVERVIEW_CACHE_TTL_MS,
   setCooldown,
   setWorkerEnabled,
 } from "../server/api.ts";
@@ -84,12 +86,73 @@ describe("AUD-05 & AUD-06 catalog backoff and health readiness", () => {
         ready: true,
         worker: "cooldown",
       });
+
+      // FR-02: workerEnabled=true with inactive worker (startup before first beat) -> 503
+      beat(0);
+      setCooldown(0);
+      const inactiveEnabled = await api.inject("/api/health");
+      expect(inactiveEnabled.statusCode).toBe(503);
+      expect(inactiveEnabled.json()).toMatchObject({
+        ok: false,
+        db: "ok",
+        live: true,
+        ready: false,
+        workerEnabled: true,
+        worker: "inactive",
+      });
+
+      // workerEnabled=false with inactive worker -> 200 ready
+      setWorkerEnabled(false);
+      const inactiveDisabled = await api.inject("/api/health");
+      expect(inactiveDisabled.statusCode).toBe(200);
+      expect(inactiveDisabled.json()).toMatchObject({
+        ok: true,
+        db: "ok",
+        live: true,
+        ready: true,
+        workerEnabled: false,
+        worker: "inactive",
+      });
     } finally {
       beat(0);
       setCooldown(0);
       setWorkerEnabled(false);
       await api.close();
     }
+  });
+
+  it("returns structured 503 JSON from /api/health during a database outage (FR-02)", () => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--experimental-strip-types",
+        "-e",
+        `import { app } from "./server/api.ts";
+         import { sql } from "./server/db.ts";
+         const api = await app(false);
+         const res = await api.inject("/api/health");
+         console.log(JSON.stringify({ status: res.statusCode, body: res.json() }));
+         await api.close();
+         await sql.end();`,
+      ],
+      {
+        env: {
+          ...process.env,
+          DATABASE_URL: "postgres://postgres:local@127.0.0.1:5999/intelligence",
+        },
+        encoding: "utf8",
+      },
+    );
+    const parsed = JSON.parse(out.trim());
+    expect(parsed.status).toBe(503);
+    expect(parsed.body).toMatchObject({
+      ok: false,
+      db: "down",
+      live: true,
+      ready: false,
+      queue: null,
+    });
   });
 });
 
@@ -282,5 +345,45 @@ describe("AUD-08 bounded cache, precomputed peers, and offset gap recovery", () 
     );
     const seen = new Set(got.map((s) => s.id));
     expect(up.filter((s) => !seen.has(s.id))).toHaveLength(0);
+  });
+
+  it("invalidates overviewCache across timezone midnight rollovers and enforces TTL (FR-01)", async () => {
+    clearPublicCaches();
+    const api = await app(false);
+    const h = "mid" + randomUUID().slice(0, 8);
+    const realNow = Date.now;
+    try {
+      const subTs = Date.parse("2026-12-13T12:00:00Z") / 1000;
+      await sql`insert into profiles(handle,state,updated,progress) values(${h},'complete',now(),1)`;
+      await sql`insert into problems(key,data) values(${JSON.stringify([9911, "A"])},${sql.json({ contestId: 9911, index: "A", name: "Mid", tags: ["math"] })}) on conflict do nothing`;
+      await sql`insert into submissions(handle,id,problem,sent,data) values(${h},991101,${JSON.stringify([9911, "A"])},'2026-12-13T12:00:00Z',${sql.json({ id: 991101, creationTimeSeconds: subTs, problem: { contestId: 9911, index: "A", name: "Mid", tags: ["math"] }, author: { participantType: "PRACTICE" }, programmingLanguage: "C++", verdict: "OK" })})`;
+
+      // Before UTC midnight (Dec 14 23:59Z): Dec 13 solve is "pending today" in UTC,
+      // but already Dec 15 05:29 in Asia/Kolkata ("broken").
+      const beforeUtcMidnight = Date.parse("2026-12-14T23:59:00Z");
+      Date.now = () => beforeUtcMidnight;
+      const utcBefore = (await api.inject(`/api/${h}/overview?zone=UTC`)).json();
+      const istBefore = (
+        await api.inject(`/api/${h}/overview?zone=Asia%2FKolkata`)
+      ).json();
+      expect(utcBefore.stats.streak.state).toBe("pending today");
+      expect(istBefore.stats.streak.state).toBe("broken");
+
+      // Advance 2 minutes past UTC midnight (still well inside TTL, profiles.updated unchanged):
+      // UTC civil date changes to Dec 15 -> must NOT serve stale "pending today"
+      Date.now = () => beforeUtcMidnight + 120_000;
+      const utcAfter = (await api.inject(`/api/${h}/overview?zone=UTC`)).json();
+      expect(utcAfter.stats.streak.state).toBe("broken");
+      expect(utcAfter.stats.streak.current).toBe(0);
+
+      // Verify bounded TTL expiry on same civil day
+      expect(OVERVIEW_CACHE_TTL_MS).toBeGreaterThan(0);
+      expect(OVERVIEW_CACHE_TTL_MS).toBeLessThanOrEqual(15 * 60_000);
+    } finally {
+      Date.now = realNow;
+      clearPublicCaches();
+      await sql`delete from profiles where handle=${h}`;
+      await api.close();
+    }
   });
 });

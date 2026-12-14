@@ -203,53 +203,80 @@ export async function auth(api: FastifyInstance, provider = google()) {
       });
       privateApi.get("/export", strictPolicy, async (req, reply) => {
         const accountId = owner(req);
-        const [acct] =
-          await sql`select preferred,zone,created,(select coalesce(sum(octet_length(document::text)),0)::bigint from workspaces where account=accounts.id) bytes from accounts where id=${accountId}`;
-        if (!acct)
-          return reply.code(404).send({ error: "Account not found." });
-        if (Number(acct.bytes) > MAX_EXPORT_BYTES)
-          throw new UserError(
-            413,
-            "Account export exceeds size limit. Remove unused workspaces before exporting.",
-          );
-        const header = JSON.stringify({
-          preferred: acct.preferred,
-          zone: normalizeZone(acct.zone as string) ?? "UTC",
-          created: acct.created,
-        });
-        const stream = Readable.from(
-          (async function* () {
-            yield header.slice(0, -1) + ',"workspaces":[';
-            let first = true;
-            let emitted = Buffer.byteLength(header) + 16;
-            const cursor =
-              sql`select handle,document,updated from workspaces where account=${accountId} order by handle`.cursor(
-                5,
-              );
-            for await (const batch of cursor) {
-              for (const row of batch) {
-                const entry = JSON.stringify({
-                  handle: row.handle,
-                  data: row.document,
-                  updated: row.updated,
-                });
-                emitted += Buffer.byteLength(entry) + 1;
-                if (emitted > MAX_EXPORT_BYTES) break;
-                yield (first ? "" : ",") + entry;
-                first = false;
+        const reserved = await sql.reserve();
+        let released = false;
+        const finish = async () => {
+          if (released) return;
+          released = true;
+          await reserved`rollback`.catch(() => {});
+          reserved.release();
+        };
+        try {
+          await reserved`begin transaction isolation level repeatable read read only`;
+          const [acct] =
+            await reserved`select preferred,zone,created,(select coalesce(sum(octet_length(document::text)),0)::bigint from workspaces where account=accounts.id) bytes,(select coalesce(sum(octet_length(handle)+96),0)::bigint from workspaces where account=accounts.id) overhead from accounts where id=${accountId}`;
+          if (!acct) {
+            await finish();
+            return reply.code(404).send({ error: "Account not found." });
+          }
+          const header = JSON.stringify({
+            preferred: acct.preferred,
+            zone: normalizeZone(acct.zone as string) ?? "UTC",
+            created: acct.created,
+          });
+          const estimatedMaxBytes =
+            Buffer.byteLength(header) +
+            32 +
+            Number(acct.bytes) +
+            Number(acct.overhead);
+          if (estimatedMaxBytes > MAX_EXPORT_BYTES) {
+            await finish();
+            throw new UserError(
+              413,
+              "Account export exceeds size limit. Remove unused workspaces before exporting.",
+            );
+          }
+          const stream = Readable.from(
+            (async function* () {
+              try {
+                yield header.slice(0, -1) + ',"workspaces":[';
+                let first = true;
+                let emitted = Buffer.byteLength(header) + 16;
+                const cursor =
+                  reserved`select handle,document,updated from workspaces where account=${accountId} order by handle`.cursor(
+                    5,
+                  );
+                for await (const batch of cursor) {
+                  for (const row of batch) {
+                    const entry = JSON.stringify({
+                      handle: row.handle,
+                      data: row.document,
+                      updated: row.updated,
+                    });
+                    emitted += Buffer.byteLength(entry) + 1;
+                    if (emitted > MAX_EXPORT_BYTES)
+                      throw new Error("Export size limit exceeded");
+                    yield (first ? "" : ",") + entry;
+                    first = false;
+                  }
+                }
+                yield "]}";
+              } finally {
+                await finish();
               }
-              if (emitted > MAX_EXPORT_BYTES) break;
-            }
-            yield "]}";
-          })(),
-        );
-        return reply
-          .type("application/json; charset=utf-8")
-          .header(
-            "Content-Disposition",
-            'attachment; filename="cf-intelligence.json"',
-          )
-          .send(stream);
+            })(),
+          );
+          return reply
+            .type("application/json; charset=utf-8")
+            .header(
+              "Content-Disposition",
+              'attachment; filename="cf-intelligence.json"',
+            )
+            .send(stream);
+        } catch (e) {
+          await finish();
+          throw e;
+        }
       });
       privateApi.delete("/account", strictPolicy, async (req, reply) => {
         z.object({ confirm: z.literal("DELETE") })
@@ -293,14 +320,15 @@ export async function auth(api: FastifyInstance, provider = google()) {
                 throw new UserError(e.statusCode, e.message);
               throw e;
             }
-            const bytes = Buffer.byteLength(JSON.stringify(next));
-            if (bytes > MAX_WORKSPACE_BYTES)
+            const nextJson = tx.json(next);
+            const [usage] =
+              await tx`select count(*)::int workspaces,coalesce(sum(octet_length(document::text)),0)::bigint bytes,octet_length(${nextJson}::jsonb::text)::int incoming from workspaces where account=${owner(req)} and handle<>${h}`;
+            const incomingBytes = Number(usage.incoming);
+            if (incomingBytes > MAX_WORKSPACE_BYTES)
               throw new UserError(
                 413,
                 "Workspace exceeds the 1 MB document limit. Reduce sessions or notes and retry.",
               );
-            const [usage] =
-              await tx`select count(*)::int workspaces,coalesce(sum(octet_length(document::text)),0)::bigint bytes from workspaces where account=${owner(req)} and handle<>${h}`;
             if (!row && Number(usage.workspaces) >= MAX_WORKSPACES_PER_ACCOUNT)
               throw new UserError(
                 413,
@@ -308,12 +336,12 @@ export async function auth(api: FastifyInstance, provider = google()) {
                   MAX_WORKSPACES_PER_ACCOUNT +
                   " handles per account). Delete unused data before adding another handle.",
               );
-            if (Number(usage.bytes) + bytes > MAX_ACCOUNT_STORAGE_BYTES)
+            if (Number(usage.bytes) + incomingBytes > MAX_ACCOUNT_STORAGE_BYTES)
               throw new UserError(
                 413,
                 "Account storage limit reached (max 5 MB across workspaces). Trim older sessions or notes before saving.",
               );
-            await tx`insert into workspaces(account,handle,document) values(${owner(req)},${h},${tx.json(next)}) on conflict(account,handle) do update set document=excluded.document,version=workspaces.version+1,updated=now()`;
+            await tx`insert into workspaces(account,handle,document) values(${owner(req)},${h},${nextJson}) on conflict(account,handle) do update set document=excluded.document,version=workspaces.version+1,updated=now()`;
             return { version: version + 1, document: next };
           });
           return (

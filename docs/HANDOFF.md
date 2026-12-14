@@ -26,14 +26,19 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
   (including sequential Vitest execution across `cf_test`, `38/38` Vitest tests, `5/5` Playwright tests,
   lint, typecheck, build, and `pnpm audit`). All 18 findings from [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md)
   were addressed (`16` fixed, `2` low-severity items partially deferred; see [REMEDIATION.md](REMEDIATION.md)).
-- **Independent final verification completed (2026-12-14, see [FINAL_REVIEW.md](FINAL_REVIEW.md)).**
-  Reviewed the full `047f894..e1bf803` diff (`33` files) and ran fresh targeted checks against `cf_test`.
-  **Verdict: CONDITIONALLY READY for initial small-scale public launch.** Zero Critical or High code-level
-  defects remain. Identified **1 Medium code defect (`FR-01`)** introduced by caching (`overviewCache` in
-  `server/api.ts` omits current civil date and TTL, serving stale streaks across midnight rollovers; 1-line
-  fix recommended before wider launch) and **3 Low non-blocking defects (`FR-02`–`FR-04`)** (`/api/health`
-  returning HTTP `200` when `workerEnabled` & `worker: "inactive"`, +8.7% `jsonb::text` quota accounting
-  asymmetry, non-snapshot export truncation edge case).
+- **Final verification & targeted fixes completed (2026-12-14, see [FINAL_REVIEW.md](FINAL_REVIEW.md)).**
+  Reviewed the full `047f894..e1bf803` diff (`33` files), identified 4 follow-up code issues (`FR-01`–`FR-04`),
+  and resolved all 4 in code with targeted regression tests:
+  - `FR-01`: Added timezone-aware civil date to `overviewCache` key + 10-minute TTL (`server/api.ts`).
+  - `FR-02`: `GET /api/health` now returns structured HTTP `503` when `workerEnabled` & `worker: "inactive"`
+    or during a PostgreSQL outage (`db: "down"`).
+  - `FR-03`: Unified workspace quota byte accounting on `octet_length(...::jsonb::text)` in `server/auth.ts`.
+  - `FR-04`: Wrapped `GET /api/private/export` pre-check (including wrapper overhead) and `.cursor(5)` stream
+    in a single `REPEATABLE READ READ ONLY` snapshot and aborted on overflow instead of silently truncating.
+  - **Fresh local validation (all PASS):** `pnpm lint`, `pnpm typecheck`, `pnpm test` (**41/41** passed across
+    6 files), `pnpm build` (`2.03 s`), `pnpm e2e` (**5/5** passed in `18.6 s`), and `pnpm audit`
+    (`No known vulnerabilities found`).
+  - **Verdict: READY FOR STAGING DEPLOYMENT** (zero open code-level defects; 4 operational launch gates remain).
 - **Deployment & UI redesign plans completed (2026-12-14).**
   - [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md): Verified December 2026 provider pricing and limits. Recommends
     a single **Hetzner Cloud `CX23`** VPS (`€5.99/mo`, 4 GB RAM, Docker Compose + Caddy TLS) + **Cloudflare R2**
@@ -50,9 +55,8 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
 
 ## Priorities in order
 
-1. Apply the small pre-launch fix commit for `FR-01` (civil date + TTL in `overviewCache`) and `FR-02`
-   (HTTP `503` on unready/DB-down `/api/health`) plus regression tests, and prepare deployment files
-   (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy` page, remove `vercel.json`).
+1. Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy`
+   page, retire `vercel.json`) and push approved `v2-development` commits to verify remote CI.
 2. Execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) Phases 1–3: provision staging (Hetzner `CX23` or Fly.io),
    verify `TRUST_PROXY` client IP isolation, test the real Google OAuth lifecycle with two accounts, and
    complete the `pg_dump`/`pg_restore` drill with least-privilege DB roles.

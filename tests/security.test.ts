@@ -253,6 +253,209 @@ describe("AUD-02 private workspace quotas and bounded exports", () => {
       await api.close();
     }
   }, 20000);
+
+  it("enforces consistent jsonb::text byte accounting (FR-03) and snapshot-isolated non-truncating exports (FR-04)", async () => {
+    const { config, authorize } = await testProvider();
+    const api = await app(false, config, ["127.0.0.1"]);
+    const subject = "fr34-" + randomUUID();
+    const origin = "http://localhost:3001";
+    const ip = "203.0.113.88";
+
+    const a = await api.inject({
+      url: "/api/auth/google",
+      remoteAddress: "127.0.0.1",
+      headers: { "x-forwarded-for": ip },
+    });
+    const flow = a.cookies.find((c) => c.name === "flow")!.value;
+    const cb = authorize(String(a.headers.location), subject);
+    const loginRes = await api.inject({
+      url: cb,
+      remoteAddress: "127.0.0.1",
+      headers: { "x-forwarded-for": ip },
+      cookies: { flow },
+    });
+    const sid = loginRes.cookies.find((c) => c.name === "cfi")!.value;
+    const csrf = (
+      await api.inject({
+        url: "/api/auth/session",
+        cookies: { cfi: sid },
+        remoteAddress: "127.0.0.1",
+        headers: { "x-forwarded-for": ip },
+      })
+    ).json().user.csrf;
+
+    const put = (handleName: string, document: object, version = 0) =>
+      api.inject({
+        method: "PUT",
+        url: "/api/private/workspace/" + handleName,
+        remoteAddress: "127.0.0.1",
+        cookies: { cfi: sid },
+        headers: { origin, "x-csrf": csrf, "x-forwarded-for": ip },
+        payload: { version, document },
+      });
+
+    try {
+      // FR-03: Build a dense structured document where jsonb::text exceeds compact JSON.stringify
+      const denseNotes: Record<string, unknown> = {};
+      for (let i = 1; i <= 500; i++) {
+        denseNotes[`${i}/A`] = {
+          p: {
+            contestId: i,
+            index: "A",
+            name: `Problem ${i}`,
+            rating: 1200,
+            tags: ["dp", "math", "greedy", "graphs"],
+          },
+          note: "x".repeat(120),
+          mistake: "off-by-one",
+          assisted: false,
+          stage: 1,
+          due: 1700000000000,
+          reviews: [
+            { at: 1700000000001, ok: true },
+            { at: 1700000000002, ok: false },
+          ],
+        };
+      }
+      const denseDoc = { notes: denseNotes, sessions: [] };
+      const compactSize = Buffer.byteLength(JSON.stringify(denseDoc));
+      expect((await put("d0", denseDoc, 0)).statusCode).toBe(200);
+      const [stored] =
+        await sql`select octet_length(document::text)::int len, account from workspaces where handle='d0' and account in (select account from identities where subject=${subject})`;
+      const pgSize = stored.len as number;
+      expect(pgSize).toBeGreaterThan(compactSize);
+
+      // Fill account to right below MAX_ACCOUNT_STORAGE_BYTES using consistent pgSize
+      const accountId = stored.account as string;
+      const targetExisting =
+        MAX_ACCOUNT_STORAGE_BYTES - Math.floor((compactSize + pgSize) / 2);
+      // Seed synthetic existing rows so existing + compactSize <= 5MB < existing + pgSize
+      const fillerChunk = "f".repeat(3800);
+      type FillerNote = {
+        p: { contestId: number; index: string; name: string; tags: string[] };
+        note: string;
+        mistake: string;
+        assisted: boolean;
+        stage: number;
+        due: number;
+      };
+      const fillerNotes: Record<string, FillerNote> = {};
+      for (let i = 1; i <= 250; i++) {
+        fillerNotes[`${i}/A`] = {
+          p: { contestId: i, index: "A", name: "F", tags: [] },
+          note: fillerChunk,
+          mistake: "",
+          assisted: false,
+          stage: 0,
+          due: 0,
+        };
+      }
+      const fillerDoc: { notes: Record<string, FillerNote>; sessions: never[] } = {
+        notes: fillerNotes,
+        sessions: [],
+      };
+      await sql`delete from workspaces where account=${accountId}`;
+      for (let k = 0; k < 5; k++) {
+        await sql`insert into workspaces(account,handle,document) values(${accountId},${"fill" + k},${sql.json(fillerDoc)})`;
+      }
+      const [sumNow] =
+        await sql`select sum(octet_length(document::text))::bigint bytes from workspaces where account=${accountId}`;
+      const excess = Number(sumNow.bytes) - targetExisting;
+      if (excess > 0) {
+        // Trim notes from fill4 so total existing bytes sits strictly between (5M - pgSize) and (5M - compactSize)
+        const trimmed = structuredClone(fillerDoc);
+        let removed = 0;
+        for (const k of Object.keys(trimmed.notes)) {
+          if (removed >= excess) break;
+          delete trimmed.notes[k];
+          removed += 3920;
+        }
+        await sql`update workspaces set document=${sql.json(trimmed)} where account=${accountId} and handle='fill4'`;
+      }
+      const [calibrated] =
+        await sql`select sum(octet_length(document::text))::bigint bytes from workspaces where account=${accountId}`;
+      const existingBytes = Number(calibrated.bytes);
+      // Verify the exact boundary: compact would have passed, but consistent jsonb::text rejects with 413
+      expect(existingBytes + compactSize).toBeLessThanOrEqual(
+        MAX_ACCOUNT_STORAGE_BYTES,
+      );
+      expect(existingBytes + pgSize).toBeGreaterThan(MAX_ACCOUNT_STORAGE_BYTES);
+      const res = await put("d_boundary", denseDoc, 0);
+      expect(res.statusCode).toBe(413);
+      expect(res.json().error).toMatch(/Account storage limit reached/);
+
+      // FR-04: Concurrent PUT during export yields a valid, complete snapshot export
+      await sql`delete from workspaces where account=${accountId}`;
+      for (let k = 0; k < 6; k++) {
+        expect((await put("snap" + k, { notes: {}, sessions: [] }, 0)).statusCode).toBe(200);
+      }
+      const [expRes, putRes] = await Promise.all([
+        api.inject({
+          url: "/api/private/export",
+          remoteAddress: "127.0.0.1",
+          cookies: { cfi: sid },
+          headers: { "x-forwarded-for": ip },
+        }),
+        put("snap_concurrent", { notes: {}, sessions: [] }, 0),
+      ]);
+      expect(putRes.statusCode).toBe(200);
+      expect(expRes.statusCode).toBe(200);
+      const exported = expRes.json();
+      expect([6, 7]).toContain(exported.workspaces.length);
+
+      // FR-04: Account whose document bytes are slightly under 6MB but wrapper overhead pushes over 6MB
+      // must be rejected cleanly with HTTP 413 before streaming (never silently truncated HTTP 200)
+      await sql`delete from workspaces where account=${accountId}`;
+      for (let k = 0; k < 7; k++) {
+        await sql`insert into workspaces(account,handle,document) values(${accountId},${"ov" + k},${sql.json(fillerDoc)})`;
+      }
+      const [ovSum] =
+        await sql`select sum(octet_length(document::text))::bigint bytes from workspaces where account=${accountId}`;
+      // Trim ov6 so sum(document::text) is ~5,999,800 (under 6,000,000, but + wrapper overhead > 6,000,000)
+      const ovTarget = 5_999_800;
+      const ovExcess = Number(ovSum.bytes) - ovTarget;
+      const adj = structuredClone(fillerDoc);
+      let remaining = ovExcess;
+      for (const k of Object.keys(adj.notes)) {
+        if (remaining <= 0) break;
+        const cur = adj.notes[k].note.length;
+        if (remaining >= cur + 120) {
+          delete adj.notes[k];
+          remaining -= cur + 120;
+        } else {
+          const cut = Math.min(cur - 1, remaining);
+          adj.notes[k].note = "f".repeat(cur - cut);
+          remaining -= cut;
+        }
+      }
+      await sql`update workspaces set document=${sql.json(adj)} where account=${accountId} and handle='ov6'`;
+      const [ovMid] =
+        await sql`select sum(octet_length(document::text))::bigint bytes from workspaces where account=${accountId}`;
+      const fineDiff = ovTarget - Number(ovMid.bytes);
+      if (fineDiff !== 0) {
+        const firstKey = Object.keys(adj.notes)[0];
+        adj.notes[firstKey].note = "f".repeat(
+          adj.notes[firstKey].note.length + fineDiff,
+        );
+        await sql`update workspaces set document=${sql.json(adj)} where account=${accountId} and handle='ov6'`;
+      }
+      const [ovFinal] =
+        await sql`select sum(octet_length(document::text))::bigint bytes from workspaces where account=${accountId}`;
+      expect(Number(ovFinal.bytes)).toBeGreaterThan(5_999_500);
+      expect(Number(ovFinal.bytes)).toBeLessThanOrEqual(6_000_000);
+      const ovExport = await api.inject({
+        url: "/api/private/export",
+        remoteAddress: "127.0.0.1",
+        cookies: { cfi: sid },
+        headers: { "x-forwarded-for": ip },
+      });
+      expect(ovExport.statusCode).toBe(413);
+      expect(ovExport.json().error).toMatch(/Account export exceeds size limit/);
+    } finally {
+      await sql`delete from accounts where id in (select account from identities where subject=${subject})`;
+      await api.close();
+    }
+  }, 20000);
 });
 
 describe("AUD-03 PostgreSQL 16 timezone compatibility", () => {

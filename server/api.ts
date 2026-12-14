@@ -14,7 +14,7 @@ export function setWorkerEnabled(enabled: boolean) {
   workerEnabled = enabled;
 }
 import { auth, google } from "./auth.ts";
-import { normalizeZone } from "../src/calendar.ts";
+import { calendar, normalizeZone } from "../src/calendar.ts";
 import { peers } from "./peers.ts";
 import Fastify from "fastify";
 import helmet from "@fastify/helmet";
@@ -58,7 +58,12 @@ export type Overview = {
   contestStats: ReturnType<typeof contestStats>;
   stats: ReturnType<typeof analyze>;
 };
-const overviewCache = new BoundedCache<Overview>(80, 25_000_000);
+export const OVERVIEW_CACHE_TTL_MS = 10 * 60_000;
+const overviewCache = new BoundedCache<Overview>(
+  80,
+  25_000_000,
+  OVERVIEW_CACHE_TTL_MS,
+);
 const peersCache = new BoundedCache<Awaited<ReturnType<typeof peers>>>(
   80,
   2_000_000,
@@ -145,12 +150,14 @@ async function history(
 async function overview(h: string, f = filters.parse({})): Promise<Overview> {
   const s = await status(h);
   const stamp = s.updated ? new Date(s.updated).toISOString() : "";
+  const today = calendar(f.zone)(Date.now() / 1000);
   const cacheKey = [
     h,
     s.state,
     stamp,
     s.progress,
     f.zone,
+    today,
     f.since ?? "",
     f.until ?? "",
     f.min,
@@ -235,8 +242,6 @@ export async function app(
   });
   await api.register(async (scoped) => auth(scoped, provider));
   api.get("/api/health", async (_, reply) => {
-    const [queue] =
-      await sql`select count(*)::int depth from profiles where state='queued'`;
     const now = Date.now();
     const inCooldown = cooldownUntil > now;
     const worker = !heartbeat
@@ -246,23 +251,41 @@ export async function app(
         : inCooldown
           ? "cooldown"
           : "running";
+    const cooldownField = inCooldown
+      ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
+      : {};
+    let depth: number;
+    try {
+      const [queue] =
+        await sql`select count(*)::int depth from profiles where state='queued'`;
+      depth = queue.depth;
+    } catch {
+      return reply.code(503).send({
+        ok: false,
+        db: "down",
+        live: true,
+        ready: false,
+        workerEnabled,
+        queue: null,
+        worker,
+        ...cooldownField,
+      });
+    }
     const ready =
       worker === "running" ||
       worker === "cooldown" ||
       (!workerEnabled && worker === "inactive");
     const payload = {
-      ok: worker !== "delayed",
+      ok: ready,
       db: "ok",
       live: true,
       ready,
       workerEnabled,
-      queue: queue.depth,
+      queue: depth,
       worker,
-      ...(inCooldown
-        ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
-        : {}),
+      ...cooldownField,
     };
-    return reply.code(worker === "delayed" ? 503 : 200).send(payload);
+    return reply.code(ready ? 200 : 503).send(payload);
   });
   api.post(
     "/api/:h/sync",

@@ -10,13 +10,16 @@
 
 ## 1. Executive Verdict
 
-**Production readiness verdict: CONDITIONALLY READY for a small-scale initial public release — with 1 recommended 1-line cache bug fix (`FR-01`) before broader traffic and 4 mandatory external operational launch gates.**
+**Production readiness verdict: READY FOR STAGING DEPLOYMENT (all confirmed code-level defects `AUD-01`–`AUD-18` and `FR-01`–`FR-04` resolved; 4 external operational launch gates remain before public production cutover).**
 
-### Summary of Findings
+### Summary of Findings & Post-Review Resolution
 
-- **Zero Critical or High code-level defects remain.** All four High blockers from [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) (`AUD-01` through `AUD-04`) were genuinely fixed in code—not papered over in tests—and held up under independent adversarial verification.
-- **One new Medium code defect (`FR-01`) was introduced by Iteration 3 caching:** `overviewCache` (`server/api.ts:61, 148-159`) has no TTL and omits the current civil date in `f.zone`, causing cached `streak` states (`"active"` / `"pending today"`) and 90-day recency weights to stay stale across midnight rollovers until re-sync or LRU eviction. This is a 1-line fix and should be resolved before promoting the app widely, though it is not a security or data-loss blocker.
-- **Three Low code defects (`FR-02`–`FR-04`)** were confirmed (`GET /api/health` returning HTTP `200` when `workerEnabled: true` and `ready: false`; asymmetric `jsonb::text` vs `JSON.stringify` quota accounting; non-snapshot-isolated export truncation edge case). None blocks initial launch.
+- **Zero Critical, High, Medium, or Low code-level defects remain open.** All four High blockers from [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) (`AUD-01` through `AUD-04`) were verified fixed, and all four follow-up defects discovered during this review (`FR-01` through `FR-04`) were subsequently fixed and verified with targeted regression tests (`41/41` Vitest, `5/5` Playwright, lint, typecheck, build, and `pnpm audit` all passing).
+- **Resolved during follow-up remediation (`FR-01`–`FR-04`):**
+  - **`FR-01` (Fixed):** `overviewCache` (`server/api.ts`) now includes the timezone-aware civil date (`calendar(f.zone)(Date.now() / 1000)`) in its cache key and enforces a bounded 10-minute TTL (`OVERVIEW_CACHE_TTL_MS = 600_000`).
+  - **`FR-02` (Fixed):** `GET /api/health` (`server/api.ts`) now returns HTTP `503` with `ok: false, ready: false` whenever `workerEnabled` is true and `worker` is `"inactive"` or `"delayed"`, and catches database errors to return structured HTTP `503` JSON (`db: "down"`, `queue: null`).
+  - **`FR-03` (Fixed):** `PUT /api/private/workspace/:h` (`server/auth.ts`) now measures both existing and incoming documents identically via PostgreSQL `octet_length(...::jsonb::text)`.
+  - **`FR-04` (Fixed):** `GET /api/private/export` (`server/auth.ts`) now runs its account lookup, overhead-inclusive byte pre-check, and `.cursor(5)` stream inside one `REPEATABLE READ READ ONLY` transaction on a reserved connection (with guaranteed rollback/release), and aborts on overflow instead of silently truncating valid JSON.
 - **Operational launch gates remain mandatory:** Staging deployment behind HTTPS with verified `TRUST_PROXY` client IP isolation, a real Google OAuth round-trip with an owned domain, removal/replacement of incompatible `vercel.json`, and an executed `pg_dump`/`pg_restore` drill with least-privilege database roles.
 
 ---
@@ -133,23 +136,22 @@
 
 ---
 
-## 3. Consolidated Remaining Issues Table
+## 3. Consolidated Review Issues & Resolution Table
 
-| ID | Severity | Classification | Location | Evidence / Impact | Blocks Launch? |
+| ID | Severity | Status | Location | Evidence / Resolution | Blocks Launch? |
 |---|---|---|---|---|---|
-| **FR-01** | **Medium** | Confirmed code defect | `server/api.ts:61, 148-159` | `overviewCache` has `ttlMs = 0` and omits current civil date in `f.zone`. Empirically reproduced stale `"pending today"` streak across UTC midnight and 3 days later. 1-line fix: add `calendar(f.zone)(Date.now() / 1000)` to `cacheKey` (+ optional TTL). | **Recommended fix before public promotion** (not a security/data-loss blocker) |
-| **FR-02** | **Low** | Confirmed code defect | `server/api.ts:237-266` | `GET /api/health` returns HTTP `200` and `ok: true` when `workerEnabled: true` and `worker: "inactive"` (`ready: false`), and returns generic HTTP `500` instead of structured `503` JSON on DB failure. | No |
-| **FR-03** | **Low** | Confirmed code defect | `server/auth.ts:296, 303, 311` | Quota sums `octet_length(document::text)` (+8.7% measured expansion vs compact `JSON.stringify`), slightly tightening effective capacity and causing minor inconsistency right at 5 MB. | No |
-| **FR-04** | **Low** | Confirmed edge defect | `server/auth.ts:206-245` | Export pre-check and cursor stream are not in one snapshot transaction; hitting `MAX_EXPORT_BYTES` mid-stream silently emits HTTP `200` valid partial JSON. Unreachable under normal 5 MB quotas without concurrent bypass. | No |
-| **OP-01** | **High (Ops)** | Operational launch gate | Hosting / `.env` / `server/db.ts` | Misconfigured `TRUST_PROXY` collapses both rate limits (`12/min`) and sync admission (`3` global slots). Numeric `TRUST_PROXY=1` allows spoofing if origin is directly reachable. Must be matched to proxy topology and verified in staging. | **Yes (Operational gate)** |
-| **OP-02** | **High (Ops)** | Operational launch gate | `server/auth.ts` / Google Cloud | Real Google OAuth round-trip over HTTPS (`__Host-` cookies, owned domain verification for public consent screen) has not been executed yet. | **Yes (Operational gate)** |
-| **OP-03** | **High (Ops)** | Operational launch gate | `vercel.json` / DB backups | Incompatible `vercel.json` remains in repo; production hosting, least-privilege DB roles, `pg_dump`/`pg_restore` drill, and `>24h` cooldown monitoring/runbook are not yet provisioned. | **Yes (Operational gate)** |
+| **FR-01** | **Medium** | **Fixed** | `server/api.ts` | Added `calendar(f.zone)(Date.now() / 1000)` to `overviewCache` key and bounded TTL (`OVERVIEW_CACHE_TTL_MS = 10 min`). Regression test in `tests/reliability.test.ts` (PASS). | No |
+| **FR-02** | **Low** | **Fixed** | `server/api.ts` | `GET /api/health` returns HTTP `503` (`ok: false, ready: false`) when `workerEnabled && !ready`, and catches DB failures to return structured HTTP `503` (`db: "down", queue: null`). Regression tests in `tests/reliability.test.ts` (PASS). | No |
+| **FR-03** | **Low** | **Fixed** | `server/auth.ts` | `PUT /api/private/workspace/:h` now measures both existing and incoming documents with `octet_length(...::jsonb::text)` inside the `FOR UPDATE` transaction. Boundary regression test in `tests/security.test.ts` (PASS). | No |
+| **FR-04** | **Low** | **Fixed** | `server/auth.ts` | `GET /api/private/export` runs pre-check (including per-workspace wrapper overhead) and `.cursor(5)` inside a single `REPEATABLE READ READ ONLY` snapshot on a reserved connection and throws rather than silently truncating. Regression tests in `tests/security.test.ts` (PASS). | No |
+| **OP-01** | **High (Ops)** | Open (Ops gate) | Hosting / `.env` / `server/db.ts` | Misconfigured `TRUST_PROXY` collapses both rate limits (`12/min`) and sync admission (`3` global slots). Numeric `TRUST_PROXY=1` allows spoofing if origin is directly reachable. Must be matched to proxy topology and verified in staging. | **Yes (Operational gate)** |
+| **OP-02** | **High (Ops)** | Open (Ops gate) | `server/auth.ts` / Google Cloud | Real Google OAuth round-trip over HTTPS (`__Host-` cookies, owned domain verification for public consent screen) has not been executed yet. | **Yes (Operational gate)** |
+| **OP-03** | **High (Ops)** | Open (Ops gate) | `vercel.json` / DB backups | Incompatible `vercel.json` remains in repo; production hosting, least-privilege DB roles, `pg_dump`/`pg_restore` drill, and `>24h` cooldown monitoring/runbook are not yet provisioned. | **Yes (Operational gate)** |
 | **LT-01** | **Info** | Architectural limitation | `server/migrate.ts`, `server/start.ts`, `server/cf.ts` | No `schema_migrations` table; no forced-exit timeout in `stop()`; gap backstepping does not span 10-page batch boundaries; single-worker limit; bare-GET export (`AUD-16`) and `OFFSET` pagination (`AUD-18`) deferred. | No |
 
 ---
 
 ## 4. Recommended Next Actions Before Launch
 
-1. **Optional 15-minute micro-fix commit (high value, tiny blast radius):** Fix `FR-01` (include civil date in `overviewCache` key + 10-minute TTL) and `FR-02` (return `503` when `workerEnabled && !ready` or DB unreachable), with 2 regression tests.
-2. **Execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md):** Provision staging/production hosting, retire `vercel.json`, verify `TRUST_PROXY` IP isolation, complete the real Google OAuth round-trip, and run the `pg_dump`/`pg_restore` drill.
-3. **Execute [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md)** in clean phases (either right before public promotion or immediately after staging verification).
+1. **Execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md):** Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy` page, retire `vercel.json`), provision staging, verify `TRUST_PROXY` IP isolation, complete the real Google OAuth round-trip, and run the `pg_dump`/`pg_restore` drill.
+2. **Execute [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md)** in clean phases (either right before public promotion or immediately after staging verification).
