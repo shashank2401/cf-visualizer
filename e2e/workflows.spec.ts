@@ -156,7 +156,41 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
 
   // Revision Due / Upcoming filter buttons work without errors
   await page.locator("nav").getByText("revision").click();
-  await expect(page.getByRole("button", { name: /Due now \(1\)/ })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Due now \(1\)/ }),
+  ).toBeVisible();
   await page.getByRole("button", { name: /Upcoming \(0\)/ }).click();
   await expect(page.getByText("No problems in this view")).toBeVisible();
+});
+
+test("shows a blocked worker, stalled sync and Codeforces deadline on both lookup paths", async ({
+  page,
+}) => {
+  const queued = { state: "queued", progress: 0, worker: "waiting-lock" };
+  await page.route("**/api/first/sync", (r) => r.fulfill({ json: queued }));
+  let blocked = true;
+  await page.route("**/api/first/status", (r) =>
+    blocked ? r.fulfill({ json: queued }) : r.fallback(),
+  );
+  await page.route("**/api/second/sync", (r) => r.fulfill({ json: queued }));
+  let stalled = true;
+  await page.route("**/api/second/status", (r) =>
+    r.fulfill({
+      json: stalled
+        ? { ...queued, worker: "stalled" }
+        : {
+            ...queued,
+            worker: "cooldown",
+            deferredUntil: new Date(Date.now() + 60000).toISOString(),
+          },
+    }),
+  );
+  await page.goto("/compare/first/second");
+  await expect(page.getByText(/Waiting for another sync worker/)).toBeVisible();
+  blocked = false;
+  await expect(page.getByText(/Sync stalled/)).toBeVisible({ timeout: 8000 });
+  stalled = false;
+  await expect(page.getByText(/Codeforces cooldown until/)).toBeVisible({
+    timeout: 8000,
+  });
 });

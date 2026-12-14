@@ -60,3 +60,26 @@ export function useProfile(h: string) {
 export const num = (v: number) => v.toLocaleString("en-US");
 export const date = (t: number) =>
   new Date(t * 1000).toISOString().slice(0, 10);
+
+export function syncMessage(status: Status) {
+  if (status.deferredUntil)
+    return (
+      "Codeforces cooldown until " +
+      new Date(status.deferredUntil).toLocaleString() +
+      ". Sync will retry automatically."
+    );
+  switch (status.worker) {
+    case "waiting-lock":
+      return "Queued. Waiting for another sync worker to release the queue. Retrying automatically.";
+    case "retrying":
+      return "Sync interrupted. Retrying the database connection shortly.";
+    case "inactive":
+    case "stalled":
+    case "delayed":
+      return "Sync stalled. Progress is saved. Reopen the profile to check again.";
+  }
+  return status.state === "queued"
+    ? "Queued. Waiting for synchronization to start."
+    : num(status.progress) +
+        " submissions synchronized. If updates stop, reopen the profile.";
+}

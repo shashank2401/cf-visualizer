@@ -58,3 +58,16 @@ Check the final SHA in Actions. Follow LAUNCH_CHECKLIST.md for user-owned launch
 Operator confirmed the [live deployment](https://cf-intelligence.onrender.com), GitHub sign-in,
 settings, healthy probes and Codeforces sync. Runtime unchanged since `3484d50`. Local suite and
 disposable restore passed. See [handoff](HANDOFF.md) for verification limits and branch switching.
+
+## Worker lock incident · 14 December 2026
+
+A production session held advisory lock 74362 idle for over nine minutes. On 8243fc9 a
+competing owner reproduced queued profiles and false idle readiness. Losing the reserved
+session during a job also crashed the local process on unlock. Ordinary idle wake-up worked.
+The reason the original session became stranded is unknown.
+
+The worker now uses the lock connection for job SQL, closes it on drain and limits PostgreSQL
+session idleness to 120 seconds. The API reports lock contention and retry states. On local
+PostgreSQL 16 a frozen worker lost its lock at 120 seconds. Its replacement had completed
+the fixture by 130 seconds. Live Codeforces lookups from a local server completed on both
+sides of a full pool drain. A third resumed after SIGTERM and startup.

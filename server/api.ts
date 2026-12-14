@@ -1,9 +1,18 @@
 import { settings } from "./workspace.ts";
 import { createHash } from "node:crypto";
 import { BoundedCache } from "./cache.ts";
-let idle = false;
-export function setIdle(value: boolean) {
-  idle = value;
+type Phase = "idle" | "running" | "waiting-lock" | "retrying" | "stalled";
+let phase: Phase = "running";
+export function setPhase(value: Phase) {
+  phase = value;
+}
+function workerState(pending: boolean) {
+  const now = Date.now();
+  if (cooldownUntil > now) return "cooldown";
+  if (phase === "idle" && workerEnabled) return pending ? "stalled" : "idle";
+  if (phase !== "running") return phase;
+  if (!heartbeat) return "inactive";
+  return now - heartbeat >= 90000 ? "delayed" : "running";
 }
 export let heartbeat = 0;
 export let cooldownUntil = 0;
@@ -120,6 +129,10 @@ async function status(h: string) {
     };
   return {
     state: r.state as string,
+    worker:
+      r.state === "queued" || r.state === "syncing"
+        ? workerState(true)
+        : undefined,
     deferredUntil:
       cooldownUntil > Date.now() ? new Date(cooldownUntil).toISOString() : null,
     partial: !r.updated && r.progress > 0,
@@ -289,28 +302,12 @@ export async function app(
     live: true,
   }));
   api.get("/api/health", async (_, reply) => {
-    const now = Date.now();
-    const inCooldown = cooldownUntil > now;
-    const worker =
-      idle && workerEnabled
-        ? inCooldown
-          ? "cooldown"
-          : "idle"
-        : !heartbeat
-          ? "inactive"
-          : now - heartbeat >= 90000
-            ? "delayed"
-            : inCooldown
-              ? "cooldown"
-              : "running";
-    const cooldownField = inCooldown
-      ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
-      : {};
-    let depth: number;
+    let depth: number, pending: boolean;
     try {
       const [queue] =
-        await sql`select count(*)::int depth from profiles where state='queued'`;
+        await sql`select count(*) filter(where state='queued')::int depth, count(*)>0 pending from profiles where state in ('queued','syncing')`;
       depth = queue.depth;
+      pending = queue.pending;
     } catch {
       return reply.code(503).send({
         ok: false,
@@ -319,10 +316,14 @@ export async function app(
         ready: false,
         workerEnabled,
         queue: null,
-        worker,
-        ...cooldownField,
+        worker: workerState(false),
       });
     }
+    const worker = workerState(pending);
+    const cooldownField =
+      worker === "cooldown"
+        ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
+        : {};
     const ready =
       worker === "idle" ||
       worker === "running" ||

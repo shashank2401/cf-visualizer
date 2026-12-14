@@ -67,11 +67,33 @@ if (production) {
   // Never let libpq query options downgrade certificate verification.
   database.search = "";
 }
-export const sql = postgres(database.href, {
+const options = {
   ...(production ? { ssl: { rejectUnauthorized: true } } : {}),
-  idle_timeout: 20,
   connection: process.env.VITEST ? { search_path: "cf_test" } : {},
-  max: 4,
   connect_timeout: 12,
   onnotice: () => {},
+};
+export const sql = postgres(database.href, {
+  ...options,
+  max: 3,
+  idle_timeout: 20,
 });
+
+// The fourth connection belongs only to the current drain. Never reconnect
+// under an old owner's identity or return its advisory lock to the API pool.
+export function workerSession(lost: () => void) {
+  const db = postgres(database.href, {
+    ...options,
+    connection: {
+      ...options.connection,
+      application_name: "cfi-worker-" + process.pid,
+    },
+    max: 1,
+    max_lifetime: null,
+    onclose() {
+      void db.end({ timeout: 1 });
+      lost();
+    },
+  });
+  return db;
+}

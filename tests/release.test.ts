@@ -113,7 +113,11 @@ it("recovers a stopped job, parks through a stored deadline and wakes on admissi
       },
       { timeout: 6000, interval: 150 },
     );
-    expect(errors).not.toHaveBeenCalled();
+    // Both controlled "Handle not found" responses are expected upstream failures.
+    expect(errors.mock.calls).toEqual([
+      [{ event: "upstream-failed", stage: "profile" }],
+      [{ event: "upstream-failed", stage: "profile" }],
+    ]);
     expect(sql.options.idle_timeout).toBe(20);
   } finally {
     await worker.stop();
@@ -232,3 +236,117 @@ it("binds GitHub PKCE to a one-use state and a provider-specific numeric identit
     await api.close();
   }
 });
+
+it("drains successful jobs, wakes after pool closure, fences a competing owner and recovers a dropped session", async () => {
+  const h = "wake" + randomUUID().slice(0, 8);
+  const next = h + "b";
+  const events = vi.fn();
+  const upstream = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
+    const u = new URL(String(url));
+    const result = u.pathname.endsWith("user.info")
+      ? [{ handle: u.searchParams.get("handles") }]
+      : u.pathname.endsWith("user.status")
+        ? [
+            {
+              id: 7,
+              creationTimeSeconds: 1700000000,
+              problem: { contestId: 1, index: "A", name: "Test", tags: [] },
+              author: { participantType: "PRACTICE" },
+              programmingLanguage: "C++",
+              verdict: "OK",
+            },
+          ]
+        : [];
+    return Response.json({ status: "OK", result });
+  });
+  const worker = createWorker(events, upstream);
+  const api = await app(false, undefined, false, worker.wake);
+  setWorkerEnabled(true);
+  const health = () => api.inject("/api/health");
+  const post = (handle: string) =>
+    api.inject({ method: "POST", url: "/api/" + handle + "/sync" });
+  const complete = (handle: string) =>
+    vi.waitFor(
+      async () => {
+        expect(
+          (
+            await sql`select state,progress from profiles where handle=${handle}`
+          )[0],
+        ).toMatchObject({ state: "complete", progress: 1 });
+        expect((await health()).json()).toMatchObject({
+          worker: "idle",
+          queue: 0,
+          ready: true,
+        });
+        expect(
+          await sql`select pid from pg_locks where database=(select oid from pg_database where datname=current_database()) and locktype='advisory' and objid=74362`,
+        ).toHaveLength(0);
+      },
+      { timeout: 18000, interval: 150 },
+    );
+  try {
+    await sql`insert into catalog_sync values(true,now()) on conflict(singleton) do update set updated=now()`;
+    worker.start();
+    expect((await post(h)).statusCode).toBe(202);
+    await complete(h);
+    expect(upstream).toHaveBeenCalledTimes(3);
+    // Exercise the real 20-second pool timeout without status or readiness probes.
+    await new Promise((resolve) => setTimeout(resolve, 21000));
+    // A separate transaction owns the worker lock, as during a deploy.
+    await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(74362)`;
+      expect((await post(next)).statusCode).toBe(202);
+      await vi.waitFor(async () => {
+        const res = await health();
+        expect(res.statusCode).toBe(503);
+        expect(res.json()).toMatchObject({
+          ready: false,
+          worker: "waiting-lock",
+          queue: 1,
+        });
+      });
+      expect(
+        (await api.inject("/api/" + next + "/status")).json(),
+      ).toMatchObject({ state: "queued", worker: "waiting-lock" });
+      expect(upstream).toHaveBeenCalledTimes(3);
+    });
+    // No status wake after unlocking. Interrupt only this test process's
+    // lock-holding backend during the first post-claim request interval.
+    await vi.waitFor(
+      async () => {
+        expect(
+          (await sql`select state from profiles where handle=${next}`)[0].state,
+        ).toBe("syncing");
+      },
+      { timeout: 12000, interval: 100 },
+    );
+    const killed =
+      await sql`select pg_terminate_backend(a.pid) as ok from pg_stat_activity a
+      join pg_locks l on l.pid=a.pid where a.datname=current_database()
+      and a.application_name=${"cfi-worker-" + process.pid}
+      and l.locktype='advisory' and l.objid=74362 and l.granted and a.pid<>pg_backend_pid()`;
+    expect(killed).toMatchObject([{ ok: true }]);
+    await vi.waitFor(
+      () =>
+        expect(events).toHaveBeenCalledWith(
+          expect.objectContaining({ event: "session-lost" }),
+        ),
+      { timeout: 3000 },
+    );
+    await complete(next);
+    expect(events.mock.calls.map(([e]) => e.event)).toEqual([
+      "lock-busy",
+      "session-lost",
+    ]);
+    expect(
+      (
+        await sql`select count(*)::int n from submissions where handle=${next}`
+      )[0].n,
+    ).toBe(1);
+  } finally {
+    await worker.stop();
+    await api.close();
+    setWorkerEnabled(false);
+    await sql`delete from profiles where handle in (${h},${next})`;
+  }
+}, 75000);

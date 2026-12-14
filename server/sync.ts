@@ -21,19 +21,18 @@ export function nextCatalogDelay(failures: number): number {
   if (failures <= 0) return 3_600_000;
   return Math.min(15 * 60_000, 30_000 * 2 ** (failures - 1));
 }
-export async function getCooldownUntil(): Promise<number> {
+export async function getCooldownUntil(db = sql): Promise<number> {
   const [row] =
-    await sql`select extract(epoch from cooldown_until)::float8 ms from upstream_state where singleton and cooldown_until>now()`;
+    await db`select extract(epoch from cooldown_until)::float8 ms from upstream_state where singleton and cooldown_until>now()`;
   return row ? Math.ceil(row.ms * 1000) : 0;
 }
-export async function setCooldownUntil(untilMs: number) {
+export async function setCooldownUntil(untilMs: number, db = sql) {
   const until = new Date(untilMs);
-  await sql`insert into upstream_state(singleton,cooldown_until,updated) values(true,${until},now())
+  await db`insert into upstream_state(singleton,cooldown_until,updated) values(true,${until},now())
     on conflict(singleton) do update set cooldown_until=greatest(upstream_state.cooldown_until,excluded.cooldown_until),updated=now()`;
 }
 export type EnqueueOutcome =
-  | { ok: true }
-  | { ok: false; reason: "queue_full" | "client_limit" };
+  { ok: true } | { ok: false; reason: "queue_full" | "client_limit" };
 export async function enqueueResult(
   h: string,
   force = false,
@@ -81,9 +80,10 @@ export async function persist(
   batch: Sub[],
   next: number,
   stage = false,
+  db = sql,
 ) {
   const rows = [...new Map(batch.map((s) => [s.id, s])).values()];
-  await sql.begin(async (tx) => {
+  await db.begin(async (tx) => {
     const table = tx(stage ? "refresh_rows" : "submissions");
     if (rows.length) {
       await tx`insert into problems ${tx(problems(rows.map((s) => s.problem)), "key", "data")} on conflict(key) do update set data=excluded.data where not problems.catalog`;
@@ -131,10 +131,12 @@ export async function computePeerStats(
 export async function runJob(
   fetchCF: CFRequest = request,
   signal?: AbortSignal,
+  db = sql,
+  report?: (error: unknown) => void,
 ) {
   if (signal?.aborted) return false;
   const [job] =
-    await sql`update profiles set state='syncing' where handle=(select handle from profiles where state='queued' order by requested limit 1 for update skip locked) returning *,reconciled>now()-interval '7 days' incremental`;
+    await db`update profiles set state='syncing' where handle=(select handle from profiles where state='queued' order by requested limit 1 for update skip locked) returning *,reconciled>now()-interval '7 days' incremental`;
   if (!job) return false;
   const h = job.handle as string;
   try {
@@ -146,14 +148,14 @@ export async function runJob(
     if (info.handle.toLowerCase() !== h)
       throw new RemoteError("Handle changed. Search the current handle.");
     if (!job.updated)
-      await sql`update profiles set info=${sql.json(info)} where handle=${h}`;
+      await db`update profiles set info=${db.json(info)} where handle=${h}`;
     const [anchor] =
       job.incremental && job.cursor_page === 1
-        ? await sql`select id from submissions where handle=${h} order by sent desc,id desc offset 99 limit 1`
+        ? await db`select id from submissions where handle=${h} order by sent desc,id desc offset 99 limit 1`
         : [];
     const [prior] =
       job.cursor_page > 1
-        ? await sql`select id from ${sql(job.updated ? "refresh_rows" : "submissions")} where handle=${h} order by sent desc,id desc limit 1`
+        ? await db`select id from ${db(job.updated ? "refresh_rows" : "submissions")} where handle=${h} order by sent desc,id desc limit 1`
         : [];
     const cursor = await pages(
       job.cursor_page,
@@ -163,16 +165,20 @@ export async function runJob(
           { handle: h, from: String(from), count: "500" },
           submission.array(),
         ),
-      (batch, next) => persist(h, batch, next, !!job.updated),
+      (batch, next) => persist(h, batch, next, !!job.updated, db),
       anchor ? Number(anchor.id) : undefined,
       prior ? Number(prior.id) : undefined,
       signal,
     );
     if (cursor)
-      await sql`update profiles set state='queued',requested=now(),cursor_page=${cursor} where handle=${h}`;
+      await db`update profiles set state='queued',requested=now(),cursor_page=${cursor} where handle=${h}`;
     else {
-      const changes = await fetchCF("user.rating", { handle: h }, rating.array());
-      await sql.begin(async (tx) => {
+      const changes = await fetchCF(
+        "user.rating",
+        { handle: h },
+        rating.array(),
+      );
+      await db.begin(async (tx) => {
         if (job.updated) {
           await tx`insert into submissions(handle,id,problem,sent,data) select handle,id,problem,sent,data from refresh_rows where handle=${h} on conflict(handle,id) do update set data=excluded.data,sent=excluded.sent,problem=excluded.problem`;
           await tx`delete from refresh_rows where handle=${h}`;
@@ -206,28 +212,29 @@ export async function runJob(
     }
   } catch (e) {
     if (e instanceof CooldownError) {
-      await setCooldownUntil(e.until);
-      await sql`update profiles set state='queued' where handle=${h}`;
+      await setCooldownUntil(e.until, db);
+      await db`update profiles set state='queued' where handle=${h}`;
       throw e;
     }
     if (signal?.aborted) {
-      await sql`update profiles set state='queued' where handle=${h}`;
+      await db`update profiles set state='queued' where handle=${h}`;
       return false;
     }
-    await sql.begin(async (tx) => {
+    report?.(e);
+    await db.begin(async (tx) => {
       await tx`delete from refresh_rows where handle=${h}`;
       await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,queued_by=null,state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
     });
   }
   return true;
 }
-export async function catalog(fetchCF: CFRequest = request) {
+export async function catalog(fetchCF: CFRequest = request, db = sql) {
   const { problems: list } = await fetchCF(
     "problemset.problems",
     {},
     z.object({ problems: problem.array().min(1) }),
   );
-  await sql.begin(async (tx) => {
+  await db.begin(async (tx) => {
     await tx`update problems set catalog=false where catalog`;
     for (let i = 0; i < list.length; i += 2000) {
       await tx`insert into problems ${tx(
@@ -240,6 +247,6 @@ export async function catalog(fetchCF: CFRequest = request) {
     await tx`insert into catalog_sync values(true,now()) on conflict(singleton) do update set updated=now()`;
   });
 }
-export async function recover() {
-  await sql`update profiles set state='queued' where state='syncing'`;
+export async function recover(db = sql) {
+  await db`update profiles set state='queued' where state='syncing'`;
 }

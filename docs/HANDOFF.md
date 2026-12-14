@@ -19,6 +19,14 @@ The release documentation follows that test checkpoint. Inspect the current sour
 
 ## Evidence and next actions
 
+- **Release blocker after 8243fc9** · see the [worker incident](PROGRESS.md#worker-lock-incident--14-december-2026).
+  The operator found an idle Neon advisory lock. Local tests reproduced contention and session loss.
+  The fix on `v2-development` requires approval before merge or deployment. After rollout follow
+  [lock recovery](LAUNCH_CHECKLIST.md#sync-lock-recovery-after-upgrading-from-8243fc9).
+  The timeout cannot evict an existing legacy owner. Production recovery remains unverified.
+  Local verification passed frozen installation, migrations, lint, types, 46 Vitest tests,
+  build, seven Chromium workflows, audit and diff checks.
+
 - **Verified locally in Iteration 5** · frozen install, migrations, lint, strict types, 45 Vitest tests,
   production build, six Playwright workflows and audit with no known vulnerabilities. A live public
   lookup completed and the pool drained after idle. Local public-schema restore counts matched.

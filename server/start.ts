@@ -5,7 +5,7 @@ import { createWorker } from "./worker.ts";
 
 const enabled = process.env.DISABLE_WORKER !== "1";
 setWorkerEnabled(enabled);
-const worker = createWorker(() => api.log.error("Worker operation failed"));
+const worker = createWorker((event) => api.log.warn(event, "Sync worker"));
 const api: FastifyInstance = await app(
   true,
   undefined,

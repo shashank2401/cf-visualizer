@@ -53,9 +53,14 @@ Use since=YYYY-MM-DD, until=YYYY-MM-DD, zone=Asia/Kolkata (legacy aliases like `
 
 The browser requests sync on lookup. A committed admission or a pending status read wakes
 `server/worker.ts`. A pending flag coalesces concurrent wakes and catches a request arriving
-during the last empty query. Startup also runs a recovery pass. Each pass reserves a direct
-PostgreSQL session and takes advisory lock 74362 before reclaiming interrupted jobs. This
-guards brief process overlap. A lost connection can release the lock. Keep exactly one replica.
+during the last empty query. Startup also runs a recovery pass. Each drain opens one dedicated direct PostgreSQL
+session, sets a 120-second idle session timeout and takes advisory lock 74362 before recovery.
+All job reads, checkpoints and publication use that session. Closing it on drain releases the lock.
+Loss aborts in-flight requests and retires the client. The next owner reclaims interrupted jobs.
+Keep one replica. If a deploy overlaps, pending work retries lock acquisition every five seconds
+for up to 130 seconds before parking until new demand. No work means no lock retry.
+Readiness returns 503 for waiting-lock, retrying, delayed or stalled work. A queued or interrupted
+job with a parked worker is stalled. A known upstream deadline is a separate cooldown state.
 A page slice yields to the queue. A cooldown releases the session and arms a bounded timer.
 A worker exception gets three delayed retries before waiting for new demand. SIGTERM cancels
 timers and fetches, then drains the server and pool. A killed process resumes committed work
@@ -70,7 +75,7 @@ expiry on every private request. A sleeping instance cannot serve background upd
 
 Serve dist and the API from a single sleep-capable Node process behind TLS. Run migrations first, allow a drain interval on SIGTERM, and use persistent PostgreSQL, least-privilege roles and tested backups. Application request logging is disabled to protect callback URLs. Decide retention before public access. Helmet sets security headers (enabling `upgrade-insecure-requests` automatically on `https://` `APP_ORIGIN`) and there is no permissive cross-origin policy. Configure `TRUST_PROXY` explicitly for the actual reverse proxy topology (rejecting indiscriminate `true`) and apply edge abuse controls. `/api/health` returns `503` if an active worker heartbeat lags beyond 90 seconds, and `200` with `worker: "cooldown"` during upstream rate-limit deferrals.
 
-**One replica only.** The direct database pool closes idle connections after 20 seconds and uses four slots. Recovery assumes exclusive worker ownership, and `server/cache.ts` (public-only bounded LRU caches for `overview`, `peers`, and `catalog`, never mixing private data) plus 2.15 s request spacing live in memory. Multiple replicas require shared rate scheduling, leased jobs with expiry and a leader or separate worker. A serverless frontend alone cannot provide those guarantees. For very large datasets replace deep `OFFSET` with keyset cursors and move cold-cache aggregation off the event loop if needed. `server/peers.ts` uses precomputed `profiles.peer_stats` plus one grouped SQL active-days query across up to 20 peers.
+**One replica only.** The API pool closes idle connections after 20 seconds and uses three slots. The worker uses the fourth only on demand. Recovery assumes exclusive worker ownership, and `server/cache.ts` (public-only bounded LRU caches for `overview`, `peers`, and `catalog`, never mixing private data) plus 2.15 s request spacing live in memory. Multiple replicas require shared rate scheduling, leased jobs with expiry and a leader or separate worker. A serverless frontend alone cannot provide those guarantees. For very large datasets replace deep `OFFSET` with keyset cursors and move cold-cache aggregation off the event loop if needed. `server/peers.ts` uses precomputed `profiles.peer_stats` plus one grouped SQL active-days query across up to 20 peers.
 
 ## Workspace lifecycle
 

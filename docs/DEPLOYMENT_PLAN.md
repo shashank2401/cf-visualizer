@@ -26,8 +26,9 @@ Both database services are remote PostgreSQL options, independent of the web run
 The app needs outgoing HTTPS to Codeforces and enabled identity providers plus TCP/TLS to Postgres.
 Hosted cold-start times, Google eligibility and actual quota consumption remain unmeasured.
 Use a **direct** Neon endpoint. [Neon pooling](https://neon.com/docs/connect/connection-pooling)
-uses transaction mode, incompatible with the session advisory lock. postgres.js pools up to four
-direct connections locally, closes idle connections after 20 seconds and validates TLS in production.
+uses transaction mode, incompatible with the session advisory lock. Production validates TLS.
+Three API connections time out after 20 idle seconds. One dedicated worker session closes on drain
+with a 120-second database idle timeout as a safeguard against abandoned locks.
 
 **Budget rule** — use new, isolated Free/Hobby workspaces with no payment method, paid add-ons,
 purchase commitments or automatic upgrades. Check current quotas, build allowances and hard stops

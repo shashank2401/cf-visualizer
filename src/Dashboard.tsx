@@ -23,7 +23,7 @@ import {
 import type { Overview, Status } from "../server/api";
 import { AccountMenu, Clock, Zone } from "./Account";
 import { calendar, shift } from "./calendar";
-import { num, useData } from "./data";
+import { num, syncMessage, useData } from "./data";
 import { cn, formatSyncAge, navigate, rankInfo } from "./lib/utils";
 import { BrandMark } from "./components/BrandMark";
 import { HandleSwitcher } from "./components/HandleSwitcher";
@@ -361,7 +361,7 @@ export default function Dashboard({
                     />
                     <span className="font-mono whitespace-nowrap">
                       {busy
-                        ? `${status.progress && !status.updated ? "Partial · " : ""}${status.state} · ${num(status.progress)}`
+                        ? `${status.progress && !status.updated ? "Partial · " : ""}${status.state}${status.progress ? " · " + num(status.progress) : ""}`
                         : status.state === "failed"
                           ? info
                             ? (status.error ?? "Sync failed")
@@ -455,7 +455,11 @@ export default function Dashboard({
               />
             )}
 
-            {busy && status && <p role="status" className="text-xs text-muted">{status.deferredUntil ? "Codeforces cooldown until "+new Date(status.deferredUntil).toLocaleString()+". " : ""}Sync is saved. If the free server sleeps or progress stops, reload this profile to resume.</p>}
+            {busy && status && (
+              <p role="status" className="text-xs text-muted">
+                {syncMessage(status)}
+              </p>
+            )}
             {status && info && status.state !== "complete" && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3.5 py-2.5 text-xs text-fg">
                 <span>

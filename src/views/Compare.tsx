@@ -4,7 +4,7 @@ import type { Overview } from "../../server/api";
 import type { Rating } from "../../server/cf";
 import type { peers } from "../../server/peers";
 import { calendar } from "../calendar";
-import { num, useData, useProfile } from "../data";
+import { num, syncMessage, useData, useProfile } from "../data";
 import { cn, isValidHandle, navigate, recordRecentHandle } from "../lib/utils";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -143,7 +143,7 @@ export function CompareView({
               <span className="h-2 w-2 rounded-full bg-warning animate-pulse" />
               <span>
                 Loading <span className="font-mono text-fg">{other}</span> ·{" "}
-                {num(s?.progress ?? 0)} submissions synchronized…
+                {s ? syncMessage(s) : "Checking profile…"}
               </span>
             </CardContent>
           </Card>

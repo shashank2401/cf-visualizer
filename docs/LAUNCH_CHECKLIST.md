@@ -129,3 +129,25 @@ provider credentials separately. The manual procedure above is sufficient.
   checkpoint, wait for green CI, take a backup, then **Manual Deploy → Deploy a specific commit**
   (or **Deploy latest commit** after verifying its hash). Recheck step 4. Roll back only to a schema-compatible
   commit. Keep one worker and do not merge into main without separate approval.
+
+## Sync lock recovery after upgrading from 8243fc9
+
+Use one Render instance and confirm the Neon URL is direct. Keep the health path at `/api/live`.
+Check `/api/health` manually. If it says `waiting-lock`, check Render Events for an overlapping
+deployment. In the Neon SQL Editor for the application database, inspect only lock metadata.
+
+```sql
+SELECT a.pid, a.application_name, a.backend_start, a.state,
+       now() - a.state_change AS time_in_state, a.xact_start
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = 74362
+  AND l.objsubid = 1 AND l.granted AND a.datname = current_database();
+```
+
+A worker may be idle in PostgreSQL while fetching Codeforces data. Check progress before intervening.
+The new timeout applies only to new worker sessions. For a persistent legacy lock, stop the old
+service instance gracefully and check again. If the owner remains after all old instances have exited,
+verify its identity and age with the database administrator before disconnecting that specific orphan.
+Never clear the queue, terminate unrelated sessions or bypass the lock. Unlocking from another session
+does not work. Reopen the pending handle to wake the worker, verify progress and completion, then
+try one uncached comparison after idle. Expect queue zero, worker idle and no remaining lock.
