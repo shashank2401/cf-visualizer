@@ -22,7 +22,57 @@ export const settings = z
   })
   .strict()
   .refine((v) => v.min <= v.max);
-const note = z
+export const itemOutcomes = [
+  "solved_independent",
+  "solved_hint",
+  "solved_editorial",
+  "attempted_stuck",
+  "skipped",
+] as const;
+export type ItemOutcome = (typeof itemOutcomes)[number];
+
+export const reviewGrades = ["forgot", "hard", "good", "easy"] as const;
+export type ReviewGrade = (typeof reviewGrades)[number];
+
+export const noteKinds = ["revision", "retry", "bookmark", "legacy"] as const;
+export type NoteKind = (typeof noteKinds)[number];
+
+export const noteStates = ["active", "mastered", "paused"] as const;
+export type NoteState = (typeof noteStates)[number];
+
+export const MISTAKE_CATEGORIES = [
+  "Unclassified",
+  "Missed observation",
+  "Incorrect algorithm",
+  "Implementation bug",
+  "Edge case",
+  "Complexity",
+  "Math",
+  "Misread statement",
+  "Time management",
+  "Other",
+] as const;
+
+const eventIdSchema = z.string().min(1).max(40);
+
+const reviewV1 = z
+  .object({
+    at: time,
+    ok: z.boolean(),
+  })
+  .strict();
+
+const reviewV2 = z
+  .object({
+    id: eventIdSchema.optional(),
+    at: time,
+    ok: z.boolean(),
+    grade: z.enum(reviewGrades).optional(),
+    assisted: z.boolean().optional(),
+  })
+  .strict();
+
+const noteV1 = z
   .object({
     p: saved,
     note: z.string().max(4000),
@@ -30,13 +80,34 @@ const note = z
     assisted: z.boolean(),
     stage: z.int().min(0),
     due: time,
-    reviews: z
-      .array(z.object({ at: time, ok: z.boolean() }))
-      .max(500)
-      .optional(),
+    reviews: z.array(reviewV1).max(500).optional(),
   })
   .strict();
-const assignment = z
+
+const noteV2 = z
+  .object({
+    p: saved,
+    note: z.string().max(4000),
+    mistake: z.string().max(80),
+    assisted: z.boolean(),
+    stage: z.int().min(0),
+    due: time,
+    reviews: z.array(reviewV2).max(500).optional(),
+    kind: z.enum(noteKinds).optional(),
+    state: z.enum(noteStates).optional(),
+    ease: z.number().finite().min(1.3).max(2.8).optional(),
+    intervalDays: z.int().min(0).max(365).optional(),
+    lapses: z.int().min(0).max(500).optional(),
+    createdAt: time.optional(),
+    updatedAt: time.optional(),
+    retiredAt: time.optional(),
+    sourceEventId: eventIdSchema.optional(),
+    everCompleted: z.boolean().optional(),
+    mistakeAt: time.optional(),
+  })
+  .strict();
+
+const assignmentV1 = z
   .object({
     p: saved,
     role: z.string().max(40),
@@ -45,7 +116,27 @@ const assignment = z
     feedback: z.enum(["Hard", "Right", "Easy"]).optional(),
   })
   .strict();
-const session = z
+
+const assignmentV2 = z
+  .object({
+    p: saved,
+    role: z.string().max(40),
+    done: time.optional(),
+    method: z.enum(["Manual", "Public AC", "Editorial"]).optional(),
+    feedback: z.enum(["Hard", "Right", "Easy"]).optional(),
+    eventId: eventIdSchema.optional(),
+    outcome: z.enum(itemOutcomes).optional(),
+    recordedAt: time.optional(),
+    solveMinutes: z.int().min(0).max(600).optional(),
+    mistake: z.string().max(80).optional(),
+    reflection: z.string().max(500).optional(),
+    publicAcAt: time.optional(),
+    dismissedAcAt: time.optional(),
+    enqueuedKind: z.enum(["revision", "retry", "none"]).optional(),
+  })
+  .strict();
+
+const sessionV1 = z
   .object({
     id: z.uuid(),
     created: time,
@@ -53,46 +144,199 @@ const session = z
     ended: time.optional(),
     state: z.enum(["Planned", "Active", "Completed", "Abandoned"]),
     settings,
-    items: z.array(assignment).min(1).max(12),
+    items: z.array(assignmentV1).min(1).max(12),
   })
   .strict();
-export const workspace = z
+
+const sessionV2 = z
   .object({
-    notes: z
-      .record(id, note)
-      .refine(
-        (v) =>
-          Object.keys(v).length <= 500 &&
-          Object.entries(v).every(
-            ([k, n]) => k === n.p.contestId + "/" + n.p.index,
-          ),
-      ),
-    sessions: z
-      .array(session)
-      .max(150)
-      .refine((v) => new Set(v.map((s) => s.id)).size === v.length),
+    id: z.uuid(),
+    created: time,
+    started: time.optional(),
+    ended: time.optional(),
+    state: z.enum(["Planned", "Active", "Completed", "Abandoned"]),
+    settings,
+    items: z.array(assignmentV2).min(1).max(12),
+    wrappedUpAt: time.optional(),
+  })
+  .strict();
+
+const validNotes = <T extends z.ZodType<{ p: { contestId: number; index: string } }>>(
+  schema: T,
+) =>
+  z
+    .record(id, schema)
+    .refine(
+      (v) =>
+        Object.keys(v).length <= 500 &&
+        Object.entries(v).every(
+          ([k, n]) => k === n.p.contestId + "/" + n.p.index,
+        ),
+    );
+
+const validSessions = <T extends z.ZodType<{ id: string }>>(schema: T) =>
+  z
+    .array(schema)
+    .max(150)
+    .refine((v) => new Set(v.map((s) => s.id)).size === v.length);
+
+export const workspaceV1 = z
+  .object({
+    notes: validNotes(noteV1),
+    sessions: validSessions(sessionV1),
     settings: settings.optional(),
   })
   .strict();
+
+export const workspaceV2 = z
+  .object({
+    schemaVersion: z.literal(2),
+    notes: validNotes(noteV2),
+    sessions: validSessions(sessionV2),
+    settings: settings.optional(),
+  })
+  .strict();
+
+export const workspace = z.union([workspaceV2, workspaceV1]);
+
+export type WorkspaceV1 = z.infer<typeof workspaceV1>;
+export type WorkspaceV2 = z.infer<typeof workspaceV2>;
 export type Workspace = z.infer<typeof workspace>;
+export type WorkspaceSession = WorkspaceV2["sessions"][number];
+export type WorkspaceAssignment = WorkspaceV2["sessions"][number]["items"][number];
+export type WorkspaceNote = WorkspaceV2["notes"][string];
+export type WorkspaceReview = NonNullable<WorkspaceNote["reviews"]>[number];
 export type Options = z.infer<typeof settings>;
+
 export const MAX_NOTES = 500;
 export const MAX_SESSIONS = 150;
+
 export class MergeLimitError extends Error {
   readonly statusCode = 422;
 }
+
+export function documentSchemaVersion(
+  doc: Workspace | Record<string, unknown> | null | undefined,
+): 1 | 2 {
+  return doc && "schemaVersion" in doc && doc.schemaVersion === 2 ? 2 : 1;
+}
+
+/**
+ * Staged rollout activation gate for V2 workspace persistence.
+ * Set WORKSPACE_V2_WRITES=0 during Stage 1 (dual-reader-only deploy) before
+ * enabling V2 document writes in Stage 2.
+ */
+export function v2WritesEnabled(
+  env: Record<string, string | undefined> = typeof process !== "undefined"
+    ? process.env
+    : {},
+): boolean {
+  const raw = env.WORKSPACE_V2_WRITES?.trim().toLowerCase();
+  return raw !== "0" && raw !== "false";
+}
+
+export function upgradeToV2(doc: Workspace): WorkspaceV2 {
+  if (documentSchemaVersion(doc) === 2) return doc as WorkspaceV2;
+  return workspaceV2.parse({
+    schemaVersion: 2,
+    notes: doc.notes,
+    sessions: doc.sessions,
+    ...(doc.settings ? { settings: doc.settings } : {}),
+  });
+}
+
+export type AssistanceClass =
+  | "independent"
+  | "hint"
+  | "editorial"
+  | "unknown_completed"
+  | "stuck"
+  | "skipped"
+  | "pending";
+
+/**
+ * Pure non-mutating classification of an assignment's outcome.
+ * Preserves legacy Manual and Public AC completions as "unknown_completed"
+ * (never inferring independent work from legacy methods).
+ */
+export function classifyAssignment(item: WorkspaceAssignment): AssistanceClass {
+  if (item.outcome === "solved_independent") return "independent";
+  if (item.outcome === "solved_hint") return "hint";
+  if (item.outcome === "solved_editorial" || item.method === "Editorial")
+    return "editorial";
+  if (item.outcome === "attempted_stuck") return "stuck";
+  if (item.outcome === "skipped") return "skipped";
+  if (item.done != null) return "unknown_completed";
+  return "pending";
+}
+
+export function isAssignmentCompleted(item: WorkspaceAssignment): boolean {
+  const cls = classifyAssignment(item);
+  return (
+    cls === "independent" ||
+    cls === "hint" ||
+    cls === "editorial" ||
+    cls === "unknown_completed"
+  );
+}
+
+export type NormalizedNote = {
+  raw: WorkspaceNote;
+  id: string;
+  kind: NoteKind;
+  state: NoteState;
+  ease: number;
+  intervalDays: number;
+  lapses: number;
+  everCompleted: boolean;
+};
+
+const LEGACY_STAGE_INTERVALS = [0, 1, 3, 7, 14, 30] as const;
+
+/**
+ * Pure non-mutating normalizer for V1 and V2 notes.
+ * Legacy notes without `kind` stay "legacy" so ambiguous due semantics are
+ * preserved intact without silently converting them into bookmarks or rewriting JSONB.
+ */
+export function normalizeNote(n: WorkspaceNote): NormalizedNote {
+  const pid = n.p.contestId + "/" + n.p.index;
+  const reviews = n.reviews ?? [];
+  const kind: NoteKind = n.kind ?? "legacy";
+  const state: NoteState = n.state ?? "active";
+  const ease = n.ease ?? (n.assisted ? 1.7 : 2.1);
+  const intervalDays =
+    n.intervalDays ??
+    LEGACY_STAGE_INTERVALS[Math.min(n.stage, LEGACY_STAGE_INTERVALS.length - 1)];
+  const lapses = n.lapses ?? reviews.filter((r) => !r.ok).length;
+  const everCompleted =
+    n.everCompleted ??
+    (kind === "revision" ||
+      n.stage > 0 ||
+      reviews.some((r) => r.ok));
+  return {
+    raw: n,
+    id: pid,
+    kind,
+    state,
+    ease,
+    intervalDays,
+    lapses,
+    everCompleted,
+  };
+}
+
 export function computeFeedback(doc: Workspace): number {
   const signals = doc.sessions
     .flatMap((s) => s.items)
-    .flatMap((i) =>
-      i.feedback === "Hard" || i.method === "Editorial"
-        ? [-1]
-        : i.feedback === "Easy"
-          ? [1]
-          : i.feedback === "Right"
-            ? [0]
-            : [],
-    )
+    .flatMap((i: WorkspaceAssignment) => {
+      const cls = classifyAssignment(i);
+      if (cls === "stuck" || cls === "editorial" || i.feedback === "Hard")
+        return [-1];
+      if (cls === "hint") return [-0.5];
+      if (i.feedback === "Easy") return [1];
+      if (i.feedback === "Right") return [0];
+      return [];
+    })
     .slice(0, 12);
   const reviews = Object.values(doc.notes)
     .flatMap((n) => n.reviews ?? [])
@@ -101,10 +345,14 @@ export function computeFeedback(doc: Workspace): number {
   for (const review of reviews) signals.push(review.ok ? 0.5 : -1);
   return signals.reduce((sum, x) => sum + x, 0) / Math.max(1, signals.length);
 }
-export function mergeGuest(existing: Workspace, incoming: Workspace) {
+
+export function mergeGuest(existing: Workspace, incoming: Workspace): Workspace {
   const ids = new Set(existing.sessions.map((s) => s.id));
-  const notes = { ...incoming.notes, ...existing.notes };
-  const sessions = [
+  const notes: Record<string, WorkspaceNote> = {
+    ...incoming.notes,
+    ...existing.notes,
+  };
+  const sessions: WorkspaceSession[] = [
     ...existing.sessions,
     ...incoming.sessions.filter((s) => !ids.has(s.id)),
   ];
@@ -117,11 +365,18 @@ export function mergeGuest(existing: Workspace, incoming: Workspace) {
     throw new MergeLimitError(
       `Cannot import guest data: combined sessions (${sessions.length}) exceed the ${MAX_SESSIONS}-session limit. Delete at least ${sessions.length - MAX_SESSIONS} older sessions before importing.`,
     );
-  return workspace.parse({
+  const useV2 =
+    documentSchemaVersion(existing) === 2 ||
+    documentSchemaVersion(incoming) === 2;
+  const payload = {
+    ...(useV2 ? { schemaVersion: 2 as const } : {}),
     notes,
     sessions,
-    settings: existing.settings ?? incoming.settings,
-  });
+    ...(existing.settings ?? incoming.settings
+      ? { settings: existing.settings ?? incoming.settings }
+      : {}),
+  };
+  return useV2 ? workspaceV2.parse(payload) : workspaceV1.parse(payload);
 }
 
 export const MAX_EXCLUSION_BYTES = 48_000;

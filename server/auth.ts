@@ -9,9 +9,11 @@ import { sql, UserError } from "./db.ts";
 import { handle } from "./cf.ts";
 import { normalizeZone } from "../src/calendar.ts";
 import {
+  documentSchemaVersion,
   workspace,
   mergeGuest,
   MergeLimitError,
+  v2WritesEnabled,
   type Workspace,
 } from "./workspace.ts";
 export const MAX_WORKSPACES_PER_ACCOUNT = 25;
@@ -137,6 +139,10 @@ export async function auth(
       enabled: !!provider || !!gh,
       google: !!provider,
       github: !!gh,
+      workspaceSchema: {
+        readerVersion: 2 as const,
+        writerVersion: v2WritesEnabled() ? (2 as const) : (1 as const),
+      },
       user: user
         ? {
             preferred: user.preferred,
@@ -422,9 +428,15 @@ export async function auth(
             where accounts.id=${owner(req)}`;
         if (!row) throw new UserError(401, "Sign in again.");
         checkTraining(req, h, row);
+        const doc = (row.document as Workspace | null) ?? {
+          notes: {},
+          sessions: [],
+        };
         return {
           version: row.version ?? 0,
-          document: row.document ?? { notes: {}, sessions: [] },
+          schemaVersion: documentSchemaVersion(doc),
+          writerVersion: v2WritesEnabled() ? 2 : 1,
+          document: doc,
         };
       });
       privateApi.put(
@@ -440,6 +452,7 @@ export async function auth(
             })
             .strict()
             .parse(req.body);
+          const allowV2Writes = v2WritesEnabled();
           const result = await sql.begin(async (tx) => {
             const [account] =
               await tx`select training_handle,training_version from accounts where id=${owner(req)} for update`;
@@ -448,16 +461,38 @@ export async function auth(
             const [row] =
               await tx`select version,document from workspaces where account=${owner(req)} and handle=${h}`;
             if ((row?.version ?? 0) !== version) return;
+            const existingDoc = row
+              ? workspace.parse(row.document)
+              : undefined;
+            const existingSchema = existingDoc
+              ? documentSchemaVersion(existingDoc)
+              : 1;
+            const incomingSchema = documentSchemaVersion(document);
+            // Fence stale V1 writers once a workspace has upgraded to V2 so
+            // older clients can never silently strip V2 fields.
+            if (!importGuest && existingSchema === 2 && incomingSchema === 1) {
+              throw new UserError(
+                409,
+                "This workspace uses format V2. Reload the app before saving.",
+              );
+            }
             let next: Workspace;
             try {
               next =
-                importGuest && row
-                  ? mergeGuest(row.document as Workspace, document)
+                importGuest && existingDoc
+                  ? mergeGuest(existingDoc, document)
                   : document;
             } catch (e) {
               if (e instanceof MergeLimitError)
                 throw new UserError(e.statusCode, e.message);
               throw e;
+            }
+            const nextSchema = documentSchemaVersion(next);
+            if (!allowV2Writes && nextSchema === 2 && existingSchema === 1) {
+              throw new UserError(
+                409,
+                "Workspace V2 writes are not enabled on this server yet. Reload to save in V1 format.",
+              );
             }
             const nextJson = tx.json(next);
             const [usage] =
@@ -481,7 +516,12 @@ export async function auth(
                 "Account storage limit reached (max 5 MB across workspaces). Trim older sessions or notes before saving.",
               );
             await tx`insert into workspaces(account,handle,document) values(${owner(req)},${h},${nextJson}) on conflict(account,handle) do update set document=excluded.document,version=workspaces.version+1,updated=now()`;
-            return { version: version + 1, document: next };
+            return {
+              version: version + 1,
+              schemaVersion: nextSchema,
+              writerVersion: allowV2Writes ? 2 : 1,
+              document: next,
+            };
           });
           return (
             result ??

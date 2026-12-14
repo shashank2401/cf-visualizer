@@ -37,6 +37,10 @@ type Session = {
   enabled: boolean;
   github: boolean;
   google: boolean;
+  workspaceSchema?: {
+    readerVersion: number;
+    writerVersion: number;
+  };
 };
 export const Identity = createContext<Session | undefined>(undefined);
 export const guestHandleKey = "cf-training-handle";
