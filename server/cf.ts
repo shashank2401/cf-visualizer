@@ -58,7 +58,7 @@ export function key(p: Problem) {
   );
 }
 export const INLINE_RETRY_CAP_MS = 15_000;
-export const MAX_COOLDOWN_MS = 3_600_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 export function sleep(ms: number, signal?: AbortSignal) {
   if (ms <= 0) return Promise.resolve();
   if (signal?.aborted)
@@ -83,11 +83,14 @@ export function parseRetryAfter(raw: string | null, now = Date.now()): number {
   if (/^-?\d+(\.\d+)?$/.test(value)) {
     const seconds = Number(value);
     if (!Number.isFinite(seconds) || seconds <= 0) return 0;
-    return Math.min(MAX_COOLDOWN_MS, Math.round(seconds * 1000));
+    const delayMs = Math.round(seconds * 1000);
+    if (!Number.isFinite(delayMs) || now + delayMs > MAX_DATE_MS) return 0;
+    return delayMs;
   }
   const dateMs = Date.parse(value);
-  if (!Number.isFinite(dateMs) || dateMs <= now) return 0;
-  return Math.min(MAX_COOLDOWN_MS, Math.round(dateMs - now));
+  if (!Number.isFinite(dateMs) || dateMs <= now || dateMs > MAX_DATE_MS)
+    return 0;
+  return Math.round(dateMs - now);
 }
 export class RemoteError extends Error {}
 export class CooldownError extends Error {

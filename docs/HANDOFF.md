@@ -34,13 +34,18 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
   (`2,209` submissions, `1,054` OKs, `1,012` solves, UTC `24/19/19`, UTC+3 `32/28/28`, IST `41/41/41`,
   `Asia/Calcutta` filtered query `HTTP 200`) and local latency gains (warm `/overview` `68.3 ms → 3.5 ms`,
   warm `/compare` `132.1 ms → 19.9 ms`, warm `/practice` `172.6 ms → 99.3 ms`, 20-peer cohort `9.8 ms`).
-- **CI setup fix committed locally (`ab6fe73`, unpushed).** Reordered `pnpm/action-setup@v5` before
-  `actions/setup-node@v5` in [ci.yml](../.github/workflows/ci.yml) (YAML/Prettier validated locally).
-  **Remote GitHub Actions execution has not run yet** because `v2-development` has not been pushed.
-- **Remaining operational launch gates (unverified locally):** Remote CI pass after push, real Google
-  OAuth round-trip behind HTTPS, production single-replica Node 24 + PostgreSQL 16 hosting with verified
-  `TRUST_PROXY` topology, removal/replacement of incompatible `vercel.json`, and a tested
-  `pg_dump`/`pg_restore` drill. Do not claim full production readiness until these gates pass.
+- **Pre-publication verification, 2026-12-14.** Refined `AUD-04` (`server/cf.ts`) to remove the 1-hour
+  `MAX_COOLDOWN_MS` truncation so legitimate multi-hour `Retry-After` deadlines (e.g., 24 h) are preserved
+  exact without premature requests while individual scheduling waits remain bounded (`<= 15 s` inline,
+  `<= 1 s` worker ticks) and Date-overflowing values are rejected. Audited all unpublished commits and
+  historical diffs (`047f894..HEAD`) for secrets, credentials, private data, and sensitive unresolved
+  details: clean. Re-verified `pnpm lint`, `pnpm typecheck`, `pnpm test` (`38/38`), and `git diff --check`.
+- **CI setup fix (`ab6fe73`).** Reordered `pnpm/action-setup@v5` before `actions/setup-node@v5` in
+  [ci.yml](../.github/workflows/ci.yml) so `setup-node`'s default package-manager cache finds `pnpm`.
+- **Remaining operational launch gates:** Real Google OAuth round-trip behind HTTPS, production
+  single-replica Node 24 + PostgreSQL 16 hosting with verified `TRUST_PROXY` topology, removal/replacement
+  of incompatible `vercel.json`, and a tested `pg_dump`/`pg_restore` drill. Do not claim full production
+  readiness until these gates pass.
 
 ## Priorities in order
 

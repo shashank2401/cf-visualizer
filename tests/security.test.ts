@@ -8,8 +8,8 @@ import {
 import {
   client,
   CooldownError,
-  MAX_COOLDOWN_MS,
   parseRetryAfter,
+  profile,
   sleep,
 } from "../server/cf.ts";
 import { parseTrustProxy, sql } from "../server/db.ts";
@@ -304,27 +304,35 @@ describe("AUD-03 PostgreSQL 16 timezone compatibility", () => {
 });
 
 describe("AUD-04 Retry-After parsing, deferred cooldown, and responsive abort", () => {
-  it("parses valid, negative, malformed, HTTP-date, and huge Retry-After safely", () => {
+  it("preserves exact valid >1h Retry-After deadlines and rejects negative, malformed, or overflowing values", () => {
     const now = Date.parse("2026-12-14T00:00:00Z");
     expect(parseRetryAfter("60", now)).toBe(60_000);
-    expect(parseRetryAfter("86400", now)).toBe(MAX_COOLDOWN_MS);
+    expect(parseRetryAfter("7200", now)).toBe(7_200_000);
+    expect(parseRetryAfter("86400", now)).toBe(86_400_000);
     expect(parseRetryAfter("-10", now)).toBe(0);
     expect(parseRetryAfter("0", now)).toBe(0);
     expect(parseRetryAfter("not-a-date", now)).toBe(0);
+    expect(parseRetryAfter("9999999999999999", now)).toBe(0);
     expect(parseRetryAfter(null, now)).toBe(0);
-    expect(parseRetryAfter("Mon, 14 Dec 2026 00:02:00 GMT", now)).toBe(
-      120_000,
+    expect(parseRetryAfter("Mon, 14 Dec 2026 03:30:00 GMT", now)).toBe(
+      12_600_000,
     );
     expect(parseRetryAfter("Sun, 13 Dec 2026 23:00:00 GMT", now)).toBe(0);
   });
 
-  it("defers long Retry-After as CooldownError, persists across restarts, requeues job, and aborts quickly", async () => {
+  it("defers 24h Retry-After without shortening, blocks premature calls, persists across restarts, and aborts quickly", async () => {
     const h = "cd" + randomUUID().slice(0, 8);
     let recordedUntil = 0;
+    let calls = 0;
     const ac = new AbortController();
     const mock = client(
-      async () =>
-        new Response(null, { status: 429, headers: { "Retry-After": "86400" } }),
+      async () => {
+        calls++;
+        return new Response(null, {
+          status: 429,
+          headers: { "Retry-After": "86400" },
+        });
+      },
       {
         signal: ac.signal,
         onCooldown: (u) => {
@@ -341,10 +349,16 @@ describe("AUD-04 Retry-After parsing, deferred cooldown, and responsive abort", 
       );
       // Must NOT block sleeping 24h (completes immediately)
       expect(Date.now() - t0).toBeLessThan(2000);
-      expect(recordedUntil).toBeGreaterThan(Date.now() + 3_500_000);
+      // Full 24h cooldown preserved (not truncated to 1 hour)
+      expect(recordedUntil).toBeGreaterThanOrEqual(t0 + 86_395_000);
+      // Subsequent call before deadline must throw CooldownError without hitting upstream
+      await expect(
+        mock("user.info", { handles: h }, profile.array()),
+      ).rejects.toBeInstanceOf(CooldownError);
+      expect(calls).toBe(1);
       // Cooldown persisted in PostgreSQL for restarts
       const persisted = await getCooldownUntil();
-      expect(persisted).toBeGreaterThan(Date.now() + 3_500_000);
+      expect(persisted).toBeGreaterThanOrEqual(t0 + 86_395_000);
       // Profile was requeued cleanly rather than marked failed
       const [row] =
         await sql`select state,error from profiles where handle=${h}`;
@@ -371,7 +385,7 @@ describe("AUD-04 Retry-After parsing, deferred cooldown, and responsive abort", 
       expect(Date.now() - tAbort).toBeLessThan(500);
 
       // setCooldownUntil is monotonic
-      const later = Date.now() + 7_200_000;
+      const later = Date.now() + 172_800_000;
       await setCooldownUntil(later);
       expect(await getCooldownUntil()).toBeGreaterThanOrEqual(later - 1000);
     } finally {
