@@ -21,36 +21,47 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
 
 ## Evidence and release status
 
-- **Verified during handoff, 2026-12-14.** The starting tree was clean and local and remote tips matched
-  the baseline. Reviewed the scripts, workflow, key source paths and prior guides. Only agent documentation
-  was added. No dependency installation, CI repair or local application test run was part of this change.
-- **Confirmed CI failure.** [Verify CF Intelligence, run 49182905125](https://github.com/shashank2401/cf-visualizer/actions/runs/49182905125)
-  failed in `actions/setup-node@v5` with “Unable to locate executable file: pnpm”.
-  In [ci.yml](../.github/workflows/ci.yml), pnpm setup follows Node setup. Installation, migrations,
-  tests and build were skipped. Check newer runs before acting. A setup-order change is a proposed fix.
-- **Previously reported locally** in [PROGRESS.md](PROGRESS.md) for Iteration 2. Frozen install,
-  repeat migrations, ESLint, strict TypeScript, 18 Vitest tests including SQL and simulated OIDC,
-  production build and 5 Chromium workflows passed. The dependency audit then reported no known
-  vulnerabilities. Recovery checks included killing a transaction and preserving a stale snapshot.
-  These results do not establish a passing hosted workflow or independent security review.
-- **Untested or pending.** Real Google sign-in, production configuration, backup restoration, load,
-  independent security validation and deployment. Treat the project as development software.
+- **Verified during Iteration 3 independent audit, 2026-12-14.** Established full local environment on
+  `v2-development` (Node `24.24.0`, pnpm `11.25.0`, PostgreSQL 16 via Docker Compose, Playwright Chromium
+  `v1259`). Freshly re-ran frozen install, repeat idempotent migrations, `pnpm lint`, `pnpm typecheck`,
+  `pnpm test` (`18/18` passed), `pnpm build`, `pnpm e2e` (`5/5` passed), `pnpm audit` (0 vulnerabilities),
+  and live `shashank2401` sync (`2,209` submissions, `1,054` OKs, `1,012` solves, `11,585` catalog problems)
+  with browser preview verification.
+- **CI setup fix committed locally (not pushed).** Runs `49179719244`, `49182905125`, and `49184112577`
+  all failed in `actions/setup-node@v5` because `package-manager-cache` defaults to `true` before pnpm
+  was installed. Local commit `ab6fe73` reorders `pnpm/action-setup@v5` before `actions/setup-node@v5` in
+  [ci.yml](../.github/workflows/ci.yml) (YAML/Prettier validated locally; remote GitHub Actions execution
+  remains unverified until pushed with approval).
+- **Independent audit findings ([INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md)).** Audited auth/OIDC,
+  cross-account isolation, API security, DB/sync reliability, analytics correctness, recommendation
+  heuristics, and local performance using targeted adversarial scripts (run in external scratch directory;
+  no test files added to repo, no application source code modified). Found **18 confirmed defects**
+  (`0 Critical`, `4 High`, `9 Medium`, `5 Low`). Verdict: **NOT READY for public launch** until the
+  4 High blockers and operational gates below are resolved.
+- **Confirmed High launch blockers:**
+  1. `AUD-01`: Missing `trustProxy` configuration collapses all Fastify IP rate limits behind a reverse proxy.
+  2. `AUD-02`: No per-account workspace handle cap (`PUT /api/private/workspace/:h` accepts 1 MB on arbitrary
+     handles at `180/min`) and unstreamed `json_agg` in `GET /api/private/export` risks OOM.
+  3. `AUD-03`: 18 of 421 Node `Intl` timezones in `src/calendar.ts` (including `Asia/Calcutta`, `Europe/Kiev`)
+     crash PostgreSQL 16 `AT TIME ZONE` queries with HTTP `500`.
+  4. `AUD-04`: Unbounded upstream `Retry-After` header can freeze the single sync worker and shutdown for hours.
+- **Still untested / external operational gates:** Remote CI run after `ab6fe73`, real Google OAuth round-trip,
+  production TLS/proxy hosting, `pg_dump`/`pg_restore` drill, extreme live profiles, and multi-user load test.
 
 ## Priorities in order
 
-1. Fix CI setup. Check pnpm lookup and caching, make the pinned pnpm available before use and verify
-   that the hosted job reaches and passes the test and build steps. Get approval before pushing.
-2. Conduct an independent source and security review. Inspect input boundaries, SQL, dependencies,
-   logs, proxy trust, session handling and test-only routes. Record findings and regression cases.
-3. Verify authentication, authorization and private isolation with two accounts using the same handle.
-   Exercise expiry, CSRF, switching, conflicting writes, import, export, revocation and deletion.
-4. Verify synchronization under crashes, moving pages, duplicate jobs, throttling, timeouts and database
-   outages. Check cursor recovery, quota spacing and preservation of successful snapshots.
-5. Prepare affordable hosting and a recovery plan. Validate costs, networking, backups and resource limits.
-6. Configure real Google OAuth in a controlled environment and test the full lifecycle.
-7. Run final validation including CI, browser, security and restore checks. Deploy only with explicit approval.
+1. Get approval to push `v2-development` (including `ab6fe73`) and confirm remote GitHub Actions passes all steps.
+2. Remediate the 4 High launch blockers (`AUD-01` `trustProxy`, `AUD-02` workspace cap & bounded export,
+   `AUD-03` PostgreSQL-safe canonical timezones, `AUD-04` bounded `Retry-After`) with regression tests.
+3. Remediate Medium reliability, performance, and correctness findings (`AUD-05` catalog retry backoff,
+   `AUD-06` health/shutdown abort signal, `AUD-07` per-IP sync queue limits, `AUD-08` catalog/peer/overview
+   caching, `AUD-09`–`AUD-13` recommendation/analytics/merge defects).
+4. Remediate Low hardening and edge-case items (`AUD-14`–`AUD-18`) and remove/replace incompatible `vercel.json`.
+5. Prepare single-replica Node 24 + PostgreSQL 16 staging host behind HTTPS, run real Google OAuth full
+   lifecycle test (two accounts, same handle), and execute the `pg_dump`/`pg_restore` drill.
+6. Run final CI, browser, security, and restore validation. Deploy only with explicit approval.
 
-**Deferred until independent validation** · UI polish and additional features, including richer weekly
+**Deferred until after remediation & launch gate** · UI polish and additional features, including richer weekly
 reports, recurring contest bottleneck analysis, expanded benchmarks and recommendation calibration.
 
 ## What exists and where to look
