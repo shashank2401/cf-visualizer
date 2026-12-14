@@ -11,7 +11,12 @@ export const profile = z.object({
   maxRating: int.optional(),
   rank: z.string().optional(),
   maxRank: z.string().optional(),
-  avatar: z.string().optional(),
+  avatar: z
+    .string()
+    .optional()
+    .transform((v) =>
+      v && v.startsWith("https://userpic.codeforces.org/") ? v : undefined,
+    ),
   country: z.string().optional(),
   city: z.string().optional(),
   organization: z.string().optional(),

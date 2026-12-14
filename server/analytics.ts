@@ -30,7 +30,7 @@ export function streak(counts: Counts, now: number, zone = "UTC") {
   }
   const state = !last
     ? "empty"
-    : last === today
+    : last >= today
       ? "active"
       : last === shift(today, -1)
         ? "pending today"
@@ -284,7 +284,9 @@ export function recommend(
 ) {
   const a = analyze(rows, rating, now);
   const attempts = group(
-    [...rows].sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds),
+    [...new Map(rows.map((s) => [s.id, s])).values()].sort(
+      (a, b) => a.creationTimeSeconds - b.creationTimeSeconds || a.id - b.id,
+    ),
   );
   const recentProblems = [...attempts.values()].filter(
     (v) =>
@@ -409,7 +411,11 @@ export function recommend(
   for (let i = 0; i < count && candidates.length; i++) {
     const staged =
       options && count >= 3 && ["Balanced", "Progression"].includes(mode);
-    const delta = staged ? Math.round(-1 + (3 * i) / (count - 1)) * 100 : 0;
+    const delta = !staged
+      ? 0
+      : count === 3
+        ? [-100, 0, 200][i]
+        : Math.round(-1 + (3 * i) / (count - 1)) * 100;
     const role = !staged
       ? mode
       : delta < 0
@@ -470,15 +476,28 @@ export function forensic(rows: Sub[]) {
     ["CONTESTANT", "VIRTUAL"].includes(s.author.participantType),
   );
   const runs = new Map<string, Sub[]>();
+  const virtualStarts: { key: string; start: number }[] = [];
   for (const s of events) {
     const start =
       s.relativeTimeSeconds != null && s.relativeTimeSeconds < 2147483647
         ? s.creationTimeSeconds - s.relativeTimeSeconds
         : undefined;
-    const run =
-      s.author.participantType === "VIRTUAL"
-        ? "VIRTUAL/" + start
-        : "CONTESTANT";
+    let run = "CONTESTANT";
+    if (s.author.participantType === "VIRTUAL") {
+      if (start == null) {
+        run = "VIRTUAL/undefined";
+      } else {
+        const match = virtualStarts.find(
+          (v) => Math.abs(v.start - start) <= 120,
+        );
+        if (match) {
+          run = match.key;
+        } else {
+          run = "VIRTUAL/" + start;
+          virtualStarts.push({ key: run, start });
+        }
+      }
+    }
     if (!runs.has(run)) runs.set(run, []);
     runs.get(run)!.push(s);
   }

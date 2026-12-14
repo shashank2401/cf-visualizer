@@ -15,6 +15,7 @@ for (const file of [
   "003-sync",
   "004-reliability",
   "005-reliability-perf",
+  "006-hardening",
 ])
   await sql.file("server/" + file + ".sql");
 const { config, authorize } = await testProvider();

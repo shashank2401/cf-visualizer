@@ -63,6 +63,8 @@ async function worker() {
       if (await runJob(cf, ac.signal)) continue;
       if (Date.now() > check) {
         try {
+          await sql`delete from signins where expires<=now()`;
+          await sql`delete from sessions where expires<=now()`;
           const [fresh] =
             await sql`select updated from catalog_sync where updated>now()-interval '24 hours'`;
           if (!fresh) {

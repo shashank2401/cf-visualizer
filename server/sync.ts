@@ -147,7 +147,6 @@ export async function runJob(
       throw new RemoteError("Handle changed. Search the current handle.");
     if (!job.updated)
       await sql`update profiles set info=${sql.json(info)} where handle=${h}`;
-    const changes = await fetchCF("user.rating", { handle: h }, rating.array());
     const [anchor] =
       job.incremental && job.cursor_page === 1
         ? await sql`select id from submissions where handle=${h} order by sent desc,id desc offset 99 limit 1`
@@ -171,7 +170,8 @@ export async function runJob(
     );
     if (cursor)
       await sql`update profiles set state='queued',requested=now(),cursor_page=${cursor} where handle=${h}`;
-    else
+    else {
+      const changes = await fetchCF("user.rating", { handle: h }, rating.array());
       await sql.begin(async (tx) => {
         if (job.updated) {
           await tx`insert into submissions(handle,id,problem,sent,data) select handle,id,problem,sent,data from refresh_rows where handle=${h} on conflict(handle,id) do update set data=excluded.data,sent=excluded.sent,problem=excluded.problem`;
@@ -203,6 +203,7 @@ export async function runJob(
         );
         await tx`update profiles set info=${tx.json(info)},peer_stats=${tx.json(peerStats)},queued_by=null,progress=(select count(*) from submissions where handle=${h}),state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
       });
+    }
   } catch (e) {
     if (e instanceof CooldownError) {
       await setCooldownUntil(e.until);

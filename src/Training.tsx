@@ -344,7 +344,7 @@ function Session({
   function patch(index: number, change: Partial<Plan["items"][number]>) {
     return update({
       ...s,
-      items: items.map((item, i) =>
+      items: s.items.map((item, i) =>
         i === index ? { ...item, ...change } : item,
       ),
     });
@@ -671,6 +671,9 @@ function Journal({
   zone: string;
 }) {
   const [draft, edit] = useState(n.note);
+  useEffect(() => {
+    edit(n.note);
+  }, [n.note]);
   function revise(ok: boolean) {
     const at = Date.now();
     return save({

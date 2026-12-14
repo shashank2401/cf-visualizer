@@ -23,7 +23,10 @@ const query = new QueryClient({
   },
 });
 const path = location.pathname.split("/");
-const h = /^[\w.-]{1,24}$/.test(path[2] ?? "") ? path[2] : "";
+const h =
+  /^[\w.-]{1,24}$/.test(path[2] ?? "") && /[a-z0-9]/i.test(path[2] ?? "")
+    ? path[2]
+    : "";
 const compare = path[1] === "compare";
 function SearchForm({ small = false }: { small?: boolean }) {
   const [error, set] = useState("");

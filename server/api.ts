@@ -48,7 +48,7 @@ const filters = z
     since: z.iso.date().optional(),
     min: z.coerce.number().int().min(0).max(5000).default(0),
     q: z.string().max(80).default(""),
-    page: z.coerce.number().int().positive().max(100000).default(1),
+    page: z.coerce.number().int().positive().max(2000).default(1),
   })
   .refine((v) => !v.since || !v.until || v.since <= v.until);
 export type Overview = {
@@ -194,11 +194,12 @@ export async function app(
     bodyLimit: 4096,
     trustProxy,
   });
+  const httpsOrigin = (process.env.APP_ORIGIN ?? "").startsWith("https://");
   await api.register(helmet, {
     contentSecurityPolicy: {
       directives: {
         "img-src": ["'self'", "data:", "https://userpic.codeforces.org"],
-        "upgrade-insecure-requests": null,
+        "upgrade-insecure-requests": httpsOrigin ? [] : null,
       },
     },
   });

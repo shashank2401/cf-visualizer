@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { analyze, recommend } from "../server/analytics.ts";
-import type { Problem, Sub } from "../server/cf.ts";
+import { analyze, forensic, recommend } from "../server/analytics.ts";
+import { profile, type Problem, type Sub } from "../server/cf.ts";
 import {
   computeFeedback,
   mergeGuest,
@@ -296,5 +296,85 @@ describe("AUD-13 actionable guest import merge limit errors", () => {
     expect(() => mergeGuest(existing, incoming)).toThrow(
       /combined notes \(550\) exceed the 500-note limit/,
     );
+  });
+});
+
+describe("AUD-14 through AUD-16 low-severity correctness & hardening fixes", () => {
+  it("clusters virtual contest submissions with ±1s timestamp jitter into one run (AUD-14)", () => {
+    const runs = forensic([
+      sub(1, {
+        author: { participantType: "VIRTUAL" },
+        creationTimeSeconds: 1700001000,
+        relativeTimeSeconds: 1000,
+        problem: { contestId: 1900, index: "A", name: "A", rating: 800, tags: ["math"] },
+      }),
+      sub(2, {
+        author: { participantType: "VIRTUAL" },
+        creationTimeSeconds: 1700002001,
+        relativeTimeSeconds: 2000,
+        problem: { contestId: 1900, index: "B", name: "B", rating: 1000, tags: ["math"] },
+      }),
+    ]);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].problems).toHaveLength(2);
+  });
+
+  it("handles clock-skew streak, recommend() duplicate IDs, and count=3 Consolidate staging (AUD-15)", () => {
+    const skewed = analyze(
+      [
+        sub(1, { creationTimeSeconds: Date.parse("2025-05-01T12:00:00Z") / 1000 }),
+        sub(2, { creationTimeSeconds: Date.parse("2025-05-02T12:00:00Z") / 1000 }),
+        sub(3, { creationTimeSeconds: Date.parse("2025-05-03T12:00:00Z") / 1000 }),
+      ],
+      1200,
+      Date.parse("2025-05-02T12:00:00Z") / 1000,
+    );
+    expect(skewed.streak).toMatchObject({ current: 3, state: "active" });
+
+    const dup = sub(99, {
+      verdict: "WRONG_ANSWER",
+      problem: { contestId: 5001, index: "A", name: "Dup", rating: 1200, tags: ["math"] },
+    });
+    const rec = recommend([dup, dup, dup], [], 1200, "Retry", nowSec);
+    expect(rec[0].summary).toContain("1 previous submissions");
+
+    const pool: Problem[] = [1100, 1200, 1300, 1400].map((r, i) => ({
+      contestId: 6000 + i,
+      index: "A",
+      name: `R${r}`,
+      rating: r,
+      tags: [`t${i}`],
+    }));
+    const staged3 = recommend([], pool, 1200, "Balanced", nowSec, {
+      mode: "Balanced",
+      min: 0,
+      max: 5000,
+      target: 0,
+      count: 3,
+      minutes: 90,
+      topic: "",
+      fresh: false,
+    });
+    expect(staged3.map((x) => x.role)).toEqual([
+      "Warm-up",
+      "Consolidate",
+      "Challenge",
+    ]);
+  });
+
+  it("sanitizes profile.avatar to Codeforces userpic HTTPS origin only (AUD-16)", () => {
+    expect(
+      profile.parse({
+        handle: "demo",
+        avatar: "https://userpic.codeforces.org/1/avatar/a.jpg",
+      }).avatar,
+    ).toBe("https://userpic.codeforces.org/1/avatar/a.jpg");
+    expect(
+      profile.parse({ handle: "demo", avatar: "https://evil.example/a.png" })
+        .avatar,
+    ).toBeUndefined();
+    expect(
+      profile.parse({ handle: "demo", avatar: "javascript:alert(1)" }).avatar,
+    ).toBeUndefined();
   });
 });
