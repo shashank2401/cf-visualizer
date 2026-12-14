@@ -1,47 +1,76 @@
 # CF Intelligence
 
-Explore public Codeforces history, diagnose topic gaps and turn missed problems into a practice queue. Start with a handle at **/**, share **/u/handle** or compare two profiles at **/compare/first/second**.
+**Read your history. Train with precision.** Explore a public Codeforces profile, examine the evidence
+behind a difficult contest and build a practice session that targets specific weaknesses.
 
-![Profile overview using synchronized Codeforces records](docs/iter-overview.png)
+**Live demo** · Pending deployment and live verification
 
-[Original overview](docs/overview.png) · [Original landing](docs/landing.png) · [Original practice](docs/mobile.png)
+[Launch guide](docs/LAUNCH_CHECKLIST.md) · [How the numbers work](docs/ALGORITHMS.md) · [Engineering guide](docs/LEARNING_GUIDE.md)
 
-[New landing](docs/iter-home.png) · [Phone](docs/iter-mobile.png) · [Practice](docs/iter-practice.png) · [Tablet skills](docs/iter-skills.png) · [Contest](docs/iter-contest.png)
+![CF Intelligence overview showing rating progression and difficulty distribution](docs/release-overview.webp)
 
-[Google sign-in](docs/AUTHENTICATION.md) · [Security and operations](docs/SECURITY.md) · [Architecture](docs/ARCHITECTURE.md) · [Metrics and formulas](docs/ALGORITHMS.md) · [Learning guide](docs/LEARNING_GUIDE.md) · [Checkpoint log](docs/PROGRESS.md)
+[Landing page](docs/release-home.webp) · [Skill diagnostics](docs/release-skills.webp) · Captured locally in Chromium. Profile screenshots use public synchronized records.
 
-## What works
+## From profile to practice
 
-- Progressive sync with a shared problem catalog, persisted page checkpoints and incremental refresh.
-- Timezone-aware activity, acceptance and new-problem streaks, rating and solve trends, first attempts, language and verdict breakdowns, and searchable, paginated submissions.
-- Difficulty-adjusted topic evidence, contest timelines, virtual participation, practice follow-ups and head-to-head ranks.
-- Balanced, weak-topic, progression, speed, retry and upsolve practice sets with direct links and selection reasons.
-- Guest storage or optional Google accounts with private practice sessions, mistake notes, explicit import, review schedules, export and deletion. Training hides tag explanations until requested.
-- Pairwise comparison for rated and unrated profiles. The optional peer summary needs three other complete profiles within 150 rating points.
+- Search a handle or compare two solvers. Inspect rating history, difficulty, activity, head-to-head ranks and small local peer samples.
+- Switch timezones and date ranges. Explore activity, acceptance and new-problem streaks, submission filters and contest timelines.
+- Review topic evidence and choose balanced, speed, progression, weak-topic, retry or upsolve sessions. Reveal tags when ready.
+- Resume a session, distinguish public acceptance evidence from editorial help and record mistakes for spaced review.
+- Stay a guest or configure optional GitHub and Google login for private synchronized workspaces.
 
-## Run locally or in a cloud workspace
+## Design
 
-Use Node 24.22 or newer in the Node 24 line, pnpm 11.25.0 and Docker Compose v2. Run from the repository root on your development branch. Docker is only needed for the bundled PostgreSQL database.
+```mermaid
+flowchart LR
+  UI[React and TypeScript] -->|same origin| API[Fastify]
+  UI --> Local[Guest browser storage]
+  API -->|read and enqueue| DB[(PostgreSQL)]
+  API -->|wake| Worker[In-process worker]
+  Worker -->|checkpoints| DB
+  Worker -->|rate limited| CF[Codeforces public API]
+  API -->|optional| Auth[GitHub OAuth or Google OIDC]
+```
+
+Vite, Tailwind CSS v4, Radix primitives, Lucide, self-hosted Inter and JetBrains Mono, TanStack Query
+and Recharts power the interface. Fastify validates requests with Zod and uses postgres.js with explicit SQL.
+One Node process serves the production build and owns a demand-driven synchronization worker.
+PostgreSQL keeps the queue, overlapping page checkpoints, staged refreshes and upstream cooldown deadlines.
+Idle connections close so a free database can suspend. The trade-off is slower first visits and delayed work
+during sleep. [Architecture](docs/ARCHITECTURE.md)
+
+**Analytics.** First attempts and first accepted submissions come from lifetime public history before windowing.
+The skill index compares observed outcomes with a difficulty-based expectation, divides multi-tag evidence
+and shrinks sparse samples toward zero. Deterministic ranking considers recent difficulty, goals, prior
+attempts, feedback and topic diversity. Public history can omit restricted activity. The scores are heuristics.
+
+**Privacy.** A handle conveys no ownership. Guests keep their journal locally. Optional accounts use
+server-managed sessions and versioned private workspaces with explicit import, export and deletion.
+Provider identities remain separate. See the in-app `/privacy` page, [authentication](docs/AUTHENTICATION.md)
+and [security](docs/SECURITY.md).
+
+## Run locally
+
+Use Node 24.22+ in the 24 series, pnpm 11.25.0 and Docker Compose v2 for PostgreSQL 16.
 
 ```sh
+git clone --branch v2-development https://github.com/shashank2401/cf-visualizer.git
+cd cf-visualizer
 pnpm install --frozen-lockfile
 docker compose up -d --wait
 pnpm migrate
 pnpm dev
 ```
 
-Guest mode works without credentials. To enable sign-in follow [the provider setup](docs/AUTHENTICATION.md). Open http://localhost:5173. Vite forwards API requests to port 3001. For a single-origin preview, stop the dev processes and run the following.
+Open http://localhost:5173. No credentials are needed for guest mode. Vite proxies requests to port 3001.
+See [.env.example](.env.example) for optional settings. Keep local secrets in an untracked .env.
+For a single-origin preview stop development processes, run `pnpm build && pnpm start` and open
+http://localhost:3001. Use `docker compose stop` to retain data.
 
-```sh
-pnpm build
-pnpm start
-```
+## Verification
 
-Open http://localhost:3001 or forward that port privately from the cloud workspace. Check /api/health for database connectivity. The first lookup may take several minutes for large histories. Refresh progress is visible on the profile. Node uses environment proxy settings. Check outbound HTTPS access to codeforces.com if sync fails.
-
-Defaults match [.env.example](.env.example). Set DATABASE_URL in the environment or an untracked .env to use another PostgreSQL 16 database. HOST defaults to loopback and PORT defaults to 3001. Expose HOST=0.0.0.0 only behind suitable access controls. DISABLE_WORKER=1 is for isolated browser tests. Stop local Postgres with `docker compose stop`. The named volume is local to Docker and may disappear when a cloud machine is replaced.
-
-## Verify
+Use a disposable database with schema creation rights. Export DATABASE_URL in the shell if overriding
+the local Compose defaults. The suites share the cf_test schema and run sequentially.
 
 ```sh
 pnpm lint
@@ -51,16 +80,20 @@ pnpm build
 pnpm exec playwright install --with-deps chromium
 pnpm e2e
 pnpm audit
+git diff --check
 ```
 
-Vitest needs a disposable PostgreSQL database with schema creation rights and uses the cf_test schema. Export DATABASE_URL in the shell when overriding the test database. Playwright uses system Chromium if present. It starts a loopback test server using the same disposable schema, public API fixtures and a simulated OIDC provider. Run the suites sequentially. The screenshots above use real synchronized data.
+[GitHub Actions](.github/workflows/ci.yml) runs installation, migrations, static checks, tests, build
+and Chromium workflows on pushes and pull requests. Run audit and diff checks locally. Provider tests use
+controlled responses. A successful hosted OAuth round trip requires separate validation.
 
-## Architecture and limits
+## Free hosting and limits
 
-React 19, strict TypeScript, TanStack Query, Recharts and CSS run in the browser. One Fastify process serves the Vite build and runs one worker. PostgreSQL stores normalized handles and relationships alongside validated JSONB records. Migrations and queries use postgres.js and explicit SQL. Optional OpenID Connect uses server-managed sessions. The ranking model is deterministic.
+Follow the [beginner checklist](docs/LAUNCH_CHECKLIST.md) for one Render Free web service, a direct Neon
+Free connection and the assigned HTTPS subdomain. Confirm hard spending limits before signup.
+[Deployment trade-offs and measurements](docs/DEPLOYMENT_PLAN.md) · [Render configuration](render.yaml)
 
-Use a long-running Node service and persistent PostgreSQL with backups. The existing Vercel SPA rewrite alone cannot run the worker. Never expose the Compose credentials in production. The public handle grants no ownership. Guest notes remain readable to anyone using the same browser profile and can be lost with site data. Topic indices are exploratory. Older rejudges can lag until the next full scan. See the architecture document before hosting.
+No uptime guarantee. Quotas can interrupt service, large reports consume memory, and rejudges can lag.
+No keep-alive traffic or horizontal scaling. Back up the database before upgrades.
 
-## Contributing
-
-Branch from v2-development, keep test fixtures isolated from live requests, add regression coverage for changed semantics, and run the checks above. Include migration and rollback considerations for schema changes. Keep .env, generated output and personal notes out of commits. CI verifies changes without deployment.
+Contributors should read [AGENTS.md](AGENTS.md) and [the handoff](docs/HANDOFF.md) first.

@@ -8,7 +8,7 @@ flowchart LR
   W -->|serialized HTTPS| CF[Codeforces]
   A --> F[Analytics functions]
   UI --> L[Guest localStorage]
-  A -->|code exchange and keys| G[Google OIDC]
+  A -->|code exchange and keys| G[Google OIDC or GitHub OAuth]
   A -->|session owner and version| P[(Private tables in PostgreSQL)]
 ```
 
@@ -18,9 +18,9 @@ flowchart LR
 2. server/api.ts validates inputs with Zod and uses an error envelope with an error string. Bad input returns 400, a full queue or throttling returns 429, and practice returns 409 until complete. A missing status returns a missing state. A 202 only acknowledges a sync request. An upstream failure appears in the status resource.
 3. server/sync.ts uses one profiles row per normalized handle as both persistent snapshot metadata and job. A transaction-level advisory lock serializes admission, enforcing both the 24-job global waiting cap and a 3-job active cap per hashed client IP (`profiles.queued_by`) while coalescing duplicate requests. Fresh results have a 15-minute TTL. Manual refresh can bypass freshness after a one-minute cooldown. Rows move from queued to syncing to complete or failed. A later request can retry failure. Last successful timestamps survive refreshes. First loads publish progress. Refresh pages go to refresh_rows until successful publication.
 4. The worker claims an ordered row with FOR UPDATE SKIP LOCKED. On startup it requeues interrupted jobs and restores any persisted `upstream_state.cooldown_until`. A page transaction writes problem keys, attributed submissions and the next cursor together. A crash before commit repeats the same page. Repeated IDs update verdicts. The completion transaction fetches `user.rating` on the final batch, merges staged rows, replaces ratings, precomputes `profiles.peer_stats`, clears `queued_by`, and updates profile metadata. Independent read queries can straddle that commit. Full scans reconcile observed rows without deleting submissions that disappeared upstream.
-5. server/cf.ts serializes request starts at least 2150 ms apart within one process, coalesces identical in-flight URLs, rejects redirects, aborts fetch after 20 seconds (or on shutdown `AbortSignal`), and retries temporary failures twice with jitter. Short `Retry-After` headers (`<= 15 s`) wait inline; longer valid headers (including `> 1 h`, rejecting negative/malformed/overflowing values) are preserved intact without shortening, throwing `CooldownError`, persisting `upstream_state.cooldown_until` across restarts, requeuing the job cleanly, and deferring via `<= 1 s` worker ticks so heartbeats and `SIGTERM` remain responsive. The application never accepts an arbitrary upstream URL.
+5. server/cf.ts serializes request starts at least 2150 ms apart within one process, coalesces identical in-flight URLs, rejects redirects, aborts fetch after 20 seconds (or on shutdown `AbortSignal`), and retries temporary failures twice with jitter. Short `Retry-After` headers (`<= 15 s`) wait inline; longer valid headers (including `> 1 h`, rejecting negative/malformed/overflowing values) are preserved intact without shortening, throwing `CooldownError`, persisting `upstream_state.cooldown_until` across restarts, requeuing the job cleanly, and deferring with one cancellable timer. Short deadlines are also persisted. The application never accepts an arbitrary upstream URL.
 6. Submission pages contain 500 records with a 50-row overlap. If consecutive pages show zero ID overlap (upstream deletions `> 50`), `pages()` performs up to 3 bounded backsteps to bridge the gap. After ten full pages a long job returns to the queue. Multi-page scans reread the head and restart when the saved head falls outside that page. During a normal incremental refresh the 100th newest saved ID provides a stopping point. After seven days the next requested sync scans deeply again. Pending verdicts refresh when their page is revisited. Offset pagination cannot guarantee full snapshot isolation under extreme concurrent deletions beyond the backstep budget.
-7. When idle the worker purges expired auth rows (`signins`, `sessions`) and checks catalog freshness hourly, replacing the catalog transactionally after 24 hours and invalidating the in-memory catalog cache. Transient catalog failures retry with bounded exponential backoff (`30 s` to `15 m`) rather than waiting an hour. Previous attempts remain available on catalog failure. The recommendation API excludes pending and solved items. Training.tsx submits options, assignment IDs and `computeFeedback(doc)` to recommend(). Guest notes stay local unless imported.
+7. On demand after the queue drains, the worker purges expired auth rows and checks catalog freshness at most hourly after a successful check, replacing the catalog transactionally after 24 hours and invalidating the in-memory catalog cache. Failures become eligible on later demand after a backoff of 30 seconds to 15 minutes. Previous attempts remain available on catalog failure. The recommendation API excludes pending and solved items. Training.tsx submits options, assignment IDs and `computeFeedback(doc)` to recommend(). Guest notes stay local unless imported.
 
 ## Storage
 
@@ -30,6 +30,7 @@ server/schema.sql is an idempotent initial migration executed inside server/migr
 
 | Method | Path under /api | Response |
 |---|---|---|
+| GET | /live | Process liveness only, no SQL |
 | GET | /health | SQL probe, `db`/`live`/`ready` flags, queue depth, worker heartbeat/cooldown (`503` when delayed) |
 | POST | /:h/sync?force=1 | Status, force optional |
 | GET | /:h/status | Profile, progress, cooldown, freshness |
@@ -41,18 +42,35 @@ server/schema.sql is an idempotent initial migration executed inside server/migr
 | GET | /:h/practice?mode=Balanced | Catalog size and ranked candidates (cached 24h catalog) |
 | POST | /:h/practice | Options, exposure and feedback in, ranked session out |
 | GET | /:h/acceptances | First and latest observed OK instants by key in milliseconds |
-| GET | /auth/session, /auth/google, /auth/callback | Session status, sign-in and return |
+| GET | /auth/session, /auth/google, /auth/callback, /auth/github, /auth/github/callback | Session status, sign-in and return |
 | GET, PUT | /private/workspace/:h | Own document and version (25 handles / 5 MB aggregate cap) |
 | PUT, GET, DELETE | /private/settings, /private/export, /private/account | Update, streamed bounded export (`<= 6 MB`) or remove own account |
 | POST | /private/logout, /private/revoke | End one or all sessions |
 
 Use since=YYYY-MM-DD, until=YYYY-MM-DD, zone=Asia/Kolkata (legacy aliases like `Asia/Calcutta` and `Europe/Kiev` canonicalize automatically; unsupported zones return `400`) and min=1200 for submission-derived metrics. History also accepts verdict, mode, language, q and one-based page (`1..2000`). Rating history is always all-time. The browser fetches each comparison side independently to expose progress. Read routes use stored data. Request sync before consuming a new handle.
 
+## Demand scheduling
+
+The browser requests sync on lookup. A committed admission or a pending status read wakes
+`server/worker.ts`. A pending flag coalesces concurrent wakes and catches a request arriving
+during the last empty query. Startup also runs a recovery pass. Each pass reserves a direct
+PostgreSQL session and takes advisory lock 74362 before reclaiming interrupted jobs. This
+guards brief process overlap. A lost connection can release the lock. Keep exactly one replica.
+A page slice yields to the queue. A cooldown releases the session and arms a bounded timer.
+A worker exception gets three delayed retries before waiting for new demand. SIGTERM cancels
+timers and fetches, then drains the server and pool. A killed process resumes committed work
+on its next start. An idle process runs no periodic job, catalog or session SQL.
+
+Status polling pauses for cooldowns and stops on errors, settled profiles after the short
+refresh countdown, or 200 status updates. Reopen a profile to resume. Session changes use
+focus and cross-tab notifications instead of a repeating timer. Authorization still checks
+expiry on every private request. A sleeping instance cannot serve background updates.
+
 ## Deployment boundary
 
-Serve dist and the API from a single long-running Node process behind TLS. Run migrations first, allow a drain interval on SIGTERM, and use persistent PostgreSQL, least-privilege roles and tested backups. Application request logging is disabled to protect callback URLs. Decide retention before public access. Helmet sets security headers (enabling `upgrade-insecure-requests` automatically on `https://` `APP_ORIGIN`) and there is no permissive cross-origin policy. Configure `TRUST_PROXY` explicitly for the actual reverse proxy topology (rejecting indiscriminate `true`) and apply edge abuse controls. `/api/health` returns `503` if an active worker heartbeat lags beyond 90 seconds, and `200` with `worker: "cooldown"` during upstream rate-limit deferrals.
+Serve dist and the API from a single sleep-capable Node process behind TLS. Run migrations first, allow a drain interval on SIGTERM, and use persistent PostgreSQL, least-privilege roles and tested backups. Application request logging is disabled to protect callback URLs. Decide retention before public access. Helmet sets security headers (enabling `upgrade-insecure-requests` automatically on `https://` `APP_ORIGIN`) and there is no permissive cross-origin policy. Configure `TRUST_PROXY` explicitly for the actual reverse proxy topology (rejecting indiscriminate `true`) and apply edge abuse controls. `/api/health` returns `503` if an active worker heartbeat lags beyond 90 seconds, and `200` with `worker: "cooldown"` during upstream rate-limit deferrals.
 
-**One replica only.** Startup recovery assumes exclusive worker ownership, and `server/cache.ts` (public-only bounded LRU caches for `overview`, `peers`, and `catalog`, never mixing private data) plus 2.15 s request spacing live in memory. Multiple replicas require shared rate scheduling, leased jobs with expiry and a leader or separate worker. A serverless frontend alone cannot provide those guarantees. For very large datasets replace deep `OFFSET` with keyset cursors and move cold-cache aggregation off the event loop if needed. `server/peers.ts` uses precomputed `profiles.peer_stats` plus one grouped SQL active-days query across up to 20 peers.
+**One replica only.** The direct database pool closes idle connections after 20 seconds and uses four slots. Recovery assumes exclusive worker ownership, and `server/cache.ts` (public-only bounded LRU caches for `overview`, `peers`, and `catalog`, never mixing private data) plus 2.15 s request spacing live in memory. Multiple replicas require shared rate scheduling, leased jobs with expiry and a leader or separate worker. A serverless frontend alone cannot provide those guarantees. For very large datasets replace deep `OFFSET` with keyset cursors and move cold-cache aggregation off the event loop if needed. `server/peers.ts` uses precomputed `profiles.peer_stats` plus one grouped SQL active-days query across up to 20 peers.
 
 ## Workspace lifecycle
 

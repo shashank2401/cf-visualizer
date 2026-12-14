@@ -1,0 +1,107 @@
+# First launch · CF Intelligence
+
+The repository includes the app, migrations, [Render settings](../render.yaml), health endpoints and tests.
+**You control account creation, secrets, billing choices, deployment and release approval.** No service
+has been provisioned. Dashboard labels can change. Check the [cost and evidence table](DEPLOYMENT_PLAN.md)
+before proceeding. Stop if a checkout screen asks for payment, a card, credits, a trial or metered overages.
+
+## 1. Confirm the version
+
+- [ ] On [GitHub Actions](https://github.com/shashank2401/cf-visualizer/actions) confirm the intended
+  `v2-development` commit passed **Verify CF Intelligence**. Keep `main` unchanged.
+- [ ] Use free personal accounts and separate workspaces without a payment method. Confirm no paid
+  features or automatic upgrades and that exhausting quotas suspends service without charging.
+  Never add keep-alive traffic. Review the free allowances after each provider plan change.
+
+## 2. Create persistent storage
+
+- [ ] Go to [Neon](https://console.neon.tech), sign up and choose **New project**. Select **Free**,
+  name it `cf-intelligence`, choose PostgreSQL 16 if available and a region close to your Render service.
+  Use the default database and a dedicated project role that can create tables. Keep scale-to-zero enabled.
+- [ ] Choose **Connect**, select the project database and role, turn **Connection pooling** off and copy
+  the **direct** PostgreSQL connection string. Its hostname should not contain `-pooler`.
+  Keep the encoded password intact. Store it in a password manager. This is `DATABASE_URL`.
+  Never share it in chat, screenshots, source code or a build command.
+
+## 3. Create one web service
+
+- [ ] Sign in to [Render](https://dashboard.render.com). Use the free Hobby workspace. Select
+  **New → Web Service → Git Provider → GitHub**. Grant access only to
+  `shashank2401/cf-visualizer`. Choose **Connect**. Use **Web Service**, not Static Site or Background Worker.
+- [ ] Pick a unique name, the nearest region, branch **v2-development**, root directory blank,
+  runtime **Node**, instance type **Free**, one instance. Leave disks, preview instances, cron,
+  databases, paid features and auto-deploy off. Do not also create a Blueprint service.
+- [ ] Enter the following **Build Command**. It uses the pinned package manager and build dependencies.
+
+```sh
+NODE_ENV=development npx --yes pnpm@11.25.0 install --frozen-lockfile && npx --yes pnpm@11.25.0 build
+```
+
+- [ ] Enter this **Start Command**. Migrations run before listening on each process start.
+  An error stops startup. Inspect logs before retrying.
+
+```sh
+node server/migrate.ts && exec node --max-old-space-size=320 server/start.ts
+```
+
+- [ ] Under **Advanced / Health Check Path**, enter `/api/live`. Regular checks of `/api/health`
+  wake Postgres. Avoid external monitors that keep the instance awake.
+- [ ] Under **Environment → Add Environment Variable**, add the following as individual values.
+
+| Name | Value |
+|---|---|
+| NODE_VERSION | `24.22.3` |
+| NODE_ENV | `production` |
+| HOST | `0.0.0.0` |
+| DATABASE_URL | Secret direct Neon URL from step 2. Production uses certificate-verified TLS and discards URL query options. |
+| TRUST_PROXY | `false` initially. See validation below. |
+| APP_ORIGIN | Exact assigned origin such as `https://YOUR-SERVICE.onrender.com` without trailing slash. Set after first deploy if unknown. |
+
+Let Render set PORT. Leave VITEST and DISABLE_WORKER unset. Never use VITE_ for any credential.
+The optional Blueprint sets the same base values and prompts for DATABASE_URL. Add APP_ORIGIN and
+provider credentials separately. The manual procedure above is sufficient.
+
+## 4. Deploy and check guests first
+
+- [ ] Confirm the total is zero and select **Create Web Service** or **Deploy Web Service** when ready.
+  Watch **Events** and **Logs**. Copy the assigned HTTPS URL. Save APP_ORIGIN if necessary and restart.
+- [ ] Open `/`, `/privacy`, `/api/live` (live true) and `/api/health` (ready true, db ok,
+  worker idle, running or cooldown). Do not publish an unhealthy instance.
+- [ ] Search one public handle, allow the queue to finish, then check charts, a submission page,
+  practice and revision. Try a direct profile URL after a cold start. Confirm the public API responds
+  from this host. A proxy block or upstream error must not be presented as complete data.
+- [ ] Check the provider's current trusted proxy topology. Keep `false` if unknown. It can group users
+  under one rate-limit bucket. Only set an exact trusted hop count or proxy addresses after confirming
+  the edge controls forwarding headers and prevents direct origin access. Verify independent clients
+  have independent limits before advertising the site. Never set `true`.
+- [ ] Close the app and check Neon usage later. Expect suspension after about five minutes without
+  database activity. A manual readiness request wakes it. Check both providers' usage and billing panels.
+
+## 5. Optional login
+
+- [ ] For GitHub open [Developer settings](https://github.com/settings/developers) → **OAuth Apps →
+  New OAuth App**. Enter a name, the assigned origin as Homepage URL and
+  `https://YOUR-SERVICE.onrender.com/api/auth/github/callback` as Authorization callback URL.
+  Leave device flow disabled. Choose **Register application**, copy the Client ID and
+  **Generate a new client secret**. Add `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in Render,
+  save and restart. Use a dedicated app with no repository permissions.
+- [ ] Google is optional. Follow [Google setup](AUTHENTICATION.md) for a Web application client,
+  test audience, branding and domain checks. Register
+  `https://YOUR-SERVICE.onrender.com/api/auth/callback`. Set `GOOGLE_CLIENT_ID` and
+  `GOOGLE_CLIENT_SECRET` only if allowed. If domain proof is unavailable, leave both unset.
+- [ ] Substitute your actual host everywhere. For each enabled provider test sign-in, cancellation,
+  settings, explicit guest import, a saved note after reload, export, logout and revocation.
+  Use two disposable accounts on the same public handle to check isolation. Verify deletion with
+  disposable data only. Different providers create separate accounts. Disable unverified providers.
+
+## 6. Maintain and release
+
+- [ ] Before real private data or upgrades, install matching PostgreSQL client tools and perform the
+  [manual backup and restore drill](SECURITY.md#backup-and-restore-exercise) outside the repository.
+  Verify a fresh restore, invalidate restored sessions and protect backups. Repeat before schema changes.
+- [ ] Use **Logs** for startup and worker errors and Neon **Monitoring / Usage** for storage, compute
+  and transfer. See [troubleshooting](SECURITY.md#troubleshooting). Never paste credentials or callback URLs containing codes.
+- [ ] After successful live checks, request release approval. For updates, approve and push a reviewed
+  checkpoint, wait for green CI, take a backup, then **Manual Deploy → Deploy a specific commit**
+  (or **Deploy latest commit** after verifying its hash). Recheck step 4. Roll back only to a schema-compatible
+  commit. Keep one worker and do not merge into main without separate approval.

@@ -1,10 +1,10 @@
-# Google sign-in and workspace ownership
+# Optional sign-in and workspace ownership
 
-Authentication answers “Who returned from Google?” Authorization answers “Which records can this session access?” A Google identity can study any public handle. Entering that handle proves nothing about who controls it. Different accounts can independently train against the same profile.
+Authentication answers “Who returned from the provider?” Authorization answers “Which records can this session access?” A signed-in user can study any public handle. Entering that handle proves nothing about who controls it. Different accounts can independently train against the same profile.
 
-## Enable in a development environment
+## Google setup
 
-1. Start with the database and install instructions in README. Without both Google variables, guests can use public views and local training. The server reports enabled=false and rejects new Google sign-ins. Disabling the provider alone does not revoke pre-existing sessions.
+1. Start with the database and install instructions in README. Without both Google variables, Google is disabled. Without either complete provider pair the app runs in guest mode. Disabling the provider alone does not revoke pre-existing sessions.
 2. In Google Cloud choose a development project. In Google Auth Platform set branding, support contact and audience. For external testing add your test Google accounts. Request only the basic OpenID, email and profile scopes used by server/auth.ts. Check publishing, domain and privacy requirements before public use.
 3. Create an OAuth client of type Web application. The client ID identifies the app. The secret authenticates its server at the token endpoint. Register the exact authorized redirect URI for your running origin. Vite uses http://localhost:5173/api/auth/callback and the built local server uses http://localhost:3001/api/auth/callback. No JavaScript SDK is required. Keep hostname, port, scheme and path consistent.
 4. Copy .env.example to an untracked .env locally. Set APP_ORIGIN to the browser origin without a path or trailing slash, for example http://localhost:5173. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on the server. Never use a VITE_ prefix, commit the file, paste credentials into chat or place them in a URL. Run pnpm migrate and restart pnpm dev. For a built preview use port 3001 in both places and restart pnpm start.
@@ -13,7 +13,7 @@ Authentication answers “Who returned from Google?” Authorization answers “
 
 For redirect_uri_mismatch compare the registered string and APP_ORIGIN plus the callback suffix. For a failed return check testing audience, clock skew, outbound access, a missing flow cookie, multiple simultaneous sign-ins and the ten-minute timeout. For a 403 after saving check the Origin header and session rotation. Never log callback query strings, token responses, cookie headers or CSRF values to diagnose failures.
 
-## Trace the exchange
+## Trace the Google exchange
 
 OAuth 2.0 lets an application obtain delegated access. OpenID Connect adds a signed ID token for login. An access token would authorize calls to a provider API. This app needs the identity only and discards provider tokens.
 
@@ -42,3 +42,44 @@ The provider identity is (issuer, subject). A transaction serializes initial cre
 The browser receives a random credential in an HttpOnly SameSite=Lax cookie, host-only with Path=/ and Secure plus a __Host- prefix on HTTPS. Sign-in rotates the credential to prevent session fixation, where someone chooses a known identifier before the victim signs in. PostgreSQL stores its SHA-256 digest and a separate CSRF value. session() enforces absolute 14-day expiry. Ending one session or revoking all removes server records. Google itself may remain signed in.
 
 src/Account.tsx gets the session summary, sends the x-csrf header and refreshes across tabs. Cross-site request forgery exploits automatic cookie sending. Private writes require both the configured Origin and the session token. The private hook takes the owner only from the session. Filtering by handle alone would be an insecure direct object reference, allowing someone to request another user's notes. See tests/auth.test.ts and e2e/account.spec.ts for signed simulated claims and cross-account checks. tests/browser-server.ts is a loopback-only test entry point. Never publish it.
+
+## GitHub OAuth on the free subdomain
+
+Prefer GitHub for this release. Use [OAuth Apps](https://github.com/settings/developers), not a repository
+integration. Choose New OAuth App, enter name and homepage (the exact HTTPS APP_ORIGIN), set
+`APP_ORIGIN/api/auth/github/callback` as the callback with APP_ORIGIN substituted, leave device
+flow off and register. Generate a secret, set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET on the
+server and restart. Register a separate development app for
+`http://localhost:5173/api/auth/github/callback`. See [the launch steps](LAUNCH_CHECKLIST.md).
+
+GET /api/auth/github stores a one-use flow with a provider-specific digest, random state and PKCE
+verifier. The callback consumes the flow before checking state, code and denial. server/github.ts
+exchanges the code, secret and verifier at GitHub's fixed token URL then calls authenticated
+GET https://api.github.com/user. Both requests reject redirects and share a 12-second timeout.
+The app requests an empty scope, rejects tokens with additional scopes and uses only the positive
+numeric user ID as a decimal subject under https://github.com. Tokens are discarded. GitHub
+does not use Google's ID token validation path. Both use finishLogin() and the same private routes.
+A different provider means a separate workspace even with matching emails. Removing provider
+credentials disables new logins. Revoke existing sessions separately.
+
+GitHub's [web flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
+and [PKCE feature definition](https://github.com/github/docs/blob/651167213261267bbf4c66af2c9833ceacd86a67/data/features/pkce_support.yml)
+support S256 on GitHub.com. Signed Google fixtures and mocked GitHub token/user responses exercise
+the real backend. Neither live round trip has been verified.
+
+## Google eligibility on a shared hostname
+
+Basic openid, email and profile sign-in needs no paid authentication middleware. These identity-only
+scopes generally avoid sensitive-scope review. Testing mode normally restricts access to named test
+users (commonly up to 100) and can impose short grant lifetimes. Google has identity-only exceptions.
+Check the actual Audience screen before relying on a test-user or expiry rule. For public access
+review External → In production, support and contact details, HTTPS homepage and /privacy,
+authorized domains, redirects and any branding or logo review. Branding verification may require
+proof via Search Console. A provider hostname gives HTTPS but does not confer control of the
+provider's parent domain. Never claim it. Check whether the assigned host is accepted and can be
+verified if required. Without confirmation keep Google disabled and use GitHub or guests.
+
+Google documentation was inaccessible during preparation. Recheck [brand verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/brand-verification),
+[production readiness](https://developers.google.com/identity/protocols/oauth2/production-readiness/policy-compliance)
+and [web redirects](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)
+in the console. Public Google login on this domain is conditional, not a verified requirement to buy a domain.

@@ -5,35 +5,67 @@
 - Treat profile data as public and untrusted. Handle validation and URL encoding, fixed upstream endpoints, rejected Codeforces redirects, `https://userpic.codeforces.org/` avatar sanitization, Zod schemas, parameterized SQL, React text rendering and Helmet reduce injection risks. No permissive cross-origin policy is needed. Helmet enables `upgrade-insecure-requests` automatically when `APP_ORIGIN` uses `https://`. Content security policy is a second line of defense. A same-origin script injection could still read the CSRF value and act as a user.
 - See [authentication](AUTHENTICATION.md) for cookie, CSRF, identity and revocation checks. Auth and private routes request no-store. Keep these paths and all callback query strings out of CDN caches, tracing and access logs. Do not record request bodies, tokens, notes or database URLs. Application request logging is disabled. Restrict infrastructure log access and retain only necessary operational metadata.
 - Guest storage is readable by people sharing the browser. Import is optional per handle and leaves a local copy. Practice sends selected filters, up to 200 assignment keys and a feedback number for ranking. Private writes store validated documents with transactional per-account limits (`25` handles max, `1 MB` per workspace, `5 MB` aggregate per account). `GET /api/private/export` pre-checks aggregate size and streams workspaces through a PostgreSQL cursor bounded at `6 MB`. Confirmed account deletion cascades to sessions, identities and private documents. It leaves public data, guest copies and existing backups intact.
-- Expired sessions and sign-in flows fail immediately and are cleaned both at sign-in initiation and during the worker's hourly maintenance tick (`signins(expires)` and `sessions(expires)` indexed). No automatic retention limit exists for profiles or active accounts. Before launch, define deletion, backup expiry, abuse response and retention periods. Enforce hosting-level storage alerts alongside per-account quotas.
+- Expired sessions and sign-in flows fail immediately and are cleaned both at sign-in initiation and opportunistically after synchronization demand (`signins(expires)` and `sessions(expires)` indexed). No automatic retention limit exists for profiles or active accounts. Define a backup expiry and deletion policy before launch. Enforce hosting-level storage alerts alongside per-account quotas.
 - Fastify applies a default 180 requests per minute per IP (`60/min` workspace writes, `20/min` account/settings/export/delete, `12/min` login/callback/sync/peers, `24/min` adaptive practice). The sync queue admits `24` waiting profiles globally and at most `3` active (`queued`/`syncing`) profiles per hashed client IP (`profiles.queued_by`). `TRUST_PROXY` defaults to `false` and rejects indiscriminate `true`; behind a reverse proxy, set `TRUST_PROXY` to an exact hop count (`1`–`10`) or explicit trusted proxy IPs/CIDRs and verify real client IP isolation in staging. Strip untrusted forwarding headers at the edge and never expose the origin or database directly.
 
-## Hosting plan
+## Hosting
 
-Use one always-on Node 24 service with Fastify serving dist, /api and the background worker. Terminate HTTPS at a reverse proxy. Connect over a private authenticated network to persistent PostgreSQL 16 with TLS and certificate verification appropriate to the provider. Use an encrypted volume and separate backup location. Start capacity testing around 1 vCPU and 1–2 GiB application RAM, with extra headroom during builds. This is an estimate. Measure peak heap, CPU, connection saturation and disk growth with large profiles and peer comparisons. The pool allows eight connections. Allow room for staging a second copy of a large history, indexes, WAL and backups.
-
-The current vercel.json rewrites all paths to index.html. It cannot keep the worker alive or route the backend on its own. Keep one replica, including during updates. Two workers could reclaim one another's jobs and exceed the shared upstream quota.
-
-1. Install from the lockfile with pnpm install --frozen-lockfile including build dependencies. Run pnpm build. Package dist, server, imported src TypeScript modules, manifests and runtime dependencies. Exclude tests, local files and secrets. A static dist upload is insufficient.
-2. Inject DATABASE_URL, NODE_ENV=production, HOST, PORT, TRUST_PROXY plus APP_ORIGIN and optional Google credentials as described in the sign-in guide. Use 0.0.0.0 only on an isolated network when required. Leave DISABLE_WORKER and VITEST unset. Never use local Compose credentials publicly.
-3. Back up first. Run pnpm migrate once with a migration role. Use a separate runtime role with only the required schema and table permissions. All additive scripts (`schema.sql` through `006-hardening.sql`) run in one transaction. For rollback, keep compatible tables while reverting the service, or restore a tested snapshot into a separate database.
-4. Start with pnpm start. Confirm `/api/health` returns HTTP `200` with `ok: true`, `db: "ok"`, `live: true`, `ready: true`, and `worker: "running"` (or `"cooldown"` with `cooldownUntil` during an upstream `Retry-After` deferral). `/api/health` returns HTTP `503` (`ok: false`, `ready: false`, `worker: "delayed"`) when an active worker heartbeat is older than 90 seconds. Check `/api/auth/session` without a cookie. Monitor latency, failed syncs, last successes, PostgreSQL capacity and 429s.
-5. On SIGTERM or SIGINT the process aborts the worker's `AbortController`, closes the API and waits for in-flight page commits and database shutdown. Active jobs interrupted cleanly are requeued without losing `cursor_page` or `refresh_rows`. Startup waits 2.15 seconds, requeues syncing jobs, and restores persisted `upstream_state.cooldown_until` so restarts honor long upstream `Retry-After` instructions. After a worker exception the loop attempts recovery following a delay; transient catalog failures retry with bounded exponential backoff (`30 s` to `15 m`).
+Follow the [manual launch guide](LAUNCH_CHECKLIST.md). Keep one process and use a dedicated database
+role. The startup migration needs schema privileges. Do not reuse a role across projects.
+Use production mode for both startup commands. The direct database connection requires a trusted
+certificate and hostname. Keep backups, access control, usage alerts and TLS checks outside the app.
 
 ## Backup and restore exercise
 
-Use managed automated backups with point-in-time recovery where available. Also test regular encrypted logical backups. Run the following template on a trusted operations host outside the repository using PostgreSQL service definitions for the source and an **empty isolated restore target**. Use restrictive credentials and confirm the target before making any changes. Keep test schemas out of production.
+Run these commands on a trusted computer with PostgreSQL client tools at least as new as the server.
+Use a private folder on encrypted storage **outside the repository**. Use a direct connection, not
+a transaction pooler. Ensure there is enough egress before dumping. On Linux or macOS create
+`~/.pg_service.conf` with two sections named `[cf_source]` and `[cf_restore]`. Under each put
+`host=`, `port=5432`, `dbname=`, `user=`, `sslmode=verify-full` and `sslrootcert=system` on
+separate lines with the actual connection details. Use a trusted CA bundle path if the client lacks
+system CA support. Protect the file with `chmod 600 ~/.pg_service.conf`. Use password prompts or a
+protected password file. Do not put secrets in shell history. Use a new, empty test database for
+cf_restore, with no users or worker. Verify the database names and hosts independently.
 
 ```sh
+set -e
 umask 077
-pg_dump --format=custom --no-owner --file=cf-backup.dump --dbname='service=cf_source'
-pg_restore --list cf-backup.dump
-pg_restore --exit-on-error --no-owner --no-acl --single-transaction --dbname='service=cf_restore' cf-backup.dump
-psql 'service=cf_restore' -v ON_ERROR_STOP=1 -c 'TRUNCATE sessions, signins'
+mkdir -p "$HOME/cfi-private"
+cd "$HOME/cfi-private"
+dump="cf-$(date -u +%Y%m%dT%H%M%SZ).dump"
+pg_dump --format=custom --schema=public --no-owner --file="$dump" --dbname='service=cf_source'
+pg_restore --list "$dump"
+psql 'service=cf_restore' -c 'SELECT current_database(), current_user' -c '\dt public.*'
 ```
 
-Reapply grants. In isolation compare profile, submission and workspace counts, check foreign keys, reconcile deletion requests since the backup and run migration and guest smoke checks. Keep the restored worker disabled until cutover. Validate ownership with disposable accounts. Invalidate sessions before allowing traffic. Record recovery time, test backup readability regularly and expire old copies. The sample restore procedure has not been exercised on a production database.
+**Stop if the restore target contains data or is the source.** The following command removes
+matching objects on the disposable target, including its default public schema. Never run it on
+the live database. A schema-specific dump includes CREATE SCHEMA, so restoring into a default
+database without handling the existing schema can fail.
 
-## Release gate
+```sh
+pg_restore --clean --if-exists --exit-on-error --no-owner --no-acl --single-transaction --dbname='service=cf_restore' "$dump"
+psql 'service=cf_restore' -v ON_ERROR_STOP=1 -c 'TRUNCATE sessions, signins'
+for service in cf_source cf_restore; do
+  psql "service=$service" -c 'SELECT (SELECT count(*) FROM profiles), (SELECT count(*) FROM submissions), (SELECT count(*) FROM problems), (SELECT count(*) FROM workspaces)'
+done
+```
 
-Local automated tests use disposable schemas and simulated Google keys. They do not replace a real Google round trip, review of logs and TLS settings, load testing, a restore drill or a security assessment. Pin an approved origin, verify proxy limits and backups, then run those checks in staging before considering general access.
+Reapply role grants, honor account deletions since backup and verify disposable account isolation
+before any cutover. Stop the old worker first. Retain only protected copies for a limited period.
+Local PostgreSQL 16 drill succeeded after addressing the default schema collision. Both databases
+had 2 profiles, 2,410 submissions, 11,621 problem records and 0 private workspaces. The drill
+did not exercise hosted grant restrictions, private data restoration or provider disaster recovery.
+
+## Troubleshooting
+
+| Symptom | Action |
+|---|---|
+| Slow first visit | Allow web and database cold starts. Check Render Events, then /api/live. Avoid synthetic traffic. |
+| Readiness 503 | Inspect /api/health manually. Check direct host, credentials, TLS, role grants and Neon usage. Never disable TLS verification. |
+| Queue stalled | Check worker status and logs, ensure a single worker and direct connection, then reopen the profile. For delayed jobs inspect upstream availability before restarting. Failed jobs can retry after the visible cooldown. |
+| Codeforces cooldown | Wait until cooldownUntil. Restarts retain the deadline. Do not clear the database row or bypass limits. |
+| Quota exhausted | Pause traffic or suspend the web service. Compute and egress reset periodically. Storage needs free space. Preserve backups, check staging and bloat, avoid destructive cleanup or a paid upgrade. Seek explicit approval before any data removal. |
+| Memory pressure | Reduce concurrency and inspect history sizes. A busy response is retryable. Persistent pressure needs a controlled restart and investigation. |
+| Login fails | Check registered callback, exact APP_ORIGIN, enabled provider pair, consent, clock and cookie domain. Start a fresh flow. Avoid logging the URL or tokens. |
+| Restore fails | Leave the original untouched. Verify client version, roles and available storage. Retry on a new empty target only. |

@@ -41,3 +41,14 @@ Connected account settings, guest import, journal and structured sessions to the
 - Resolved all 4 High blockers (`3e99c8d`), all 9 Medium reliability/performance/analytics/recommendation findings (`2616ac1`, `9fb8d4b`), and all 5 Low findings (3 fixed, 2 partially fixed with documented deferrals in `21bea4d`). Full status table in [REMEDIATION.md](REMEDIATION.md).
 - Added ordered migrations `004-reliability.sql`, `005-reliability-perf.sql`, and `006-hardening.sql`, bounded public LRU caches (`server/cache.ts`), precomputed `profiles.peer_stats`, per-client sync admission limits (`MAX_QUEUED_PER_CLIENT = 3`), persistent `upstream_state` cooldowns, canonical IANA timezone normalization, and 20 new permanent Vitest regression tests across `tests/security.test.ts`, `tests/reliability.test.ts`, and `tests/correctness.test.ts`.
 - Verified fresh locally: `pnpm install --frozen-lockfile`, repeat `pnpm migrate`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (`38/38` passed), `pnpm build`, `pnpm e2e` (`5/5` passed), `pnpm audit` (0 advisories), `shashank2401` parity (exact), and local latency reductions (warm `/overview` `68.3 ms → 3.5 ms`, warm `/compare` `132.1 ms → 19.9 ms`, warm `/practice` `172.6 ms → 99.3 ms`, 20-peer cohort `9.8 ms`). Remote CI, real Google OAuth, staging hosting/proxy check, and backup/restore drill remain open operational gates. No push, merge, or deployment performed.
+
+## Iteration 5 · free release preparation
+
+Confirmed ui-redesign at 78a7492 passed GitHub Actions and descended from d2081ee. Integrated
+by fast-forward without changing main. Added on-demand scheduling, idle pool release, separate liveness,
+optional GitHub PKCE login, privacy controls, Render configuration and release guides.
+Removed the obsolete Vercel rewrite. Local frozen install, migrations, lint, type checks, 45 Vitest tests,
+build, six Chromium workflows and dependency audit passed. Public sync succeeded. A schema-specific
+restore first collided with the default public schema. A fresh isolated restore with clean/if-exists matched
+counts. No private workspaces were present in the drill. No public deployment or real OAuth exchange.
+Check the final SHA in Actions. Follow LAUNCH_CHECKLIST.md for user-owned launch gates.

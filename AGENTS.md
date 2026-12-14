@@ -12,14 +12,16 @@ Preserve working behavior and favor small, reviewable changes over architectural
 3. Work on `v2-development`. Never modify, merge into or push to `main`.
    Never push, merge or deploy without explicit approval for that action and target.
 4. Inspect the relevant source, tests and configuration. Check documentation against current behavior.
-   Independent validation takes priority over UI polish and new features.
+   Keep hosting at ₹0. No paid plans, expiring credits, billing activation or artificial traffic.
+   See [launch gates](docs/LAUNCH_CHECKLIST.md) before any approved deployment.
 
 ## Repository map and conventions
 
-- `src/main.tsx`, `Dashboard.tsx`, `Charts.tsx` and `style.css` implement React 19, Recharts and custom CSS.
+- `src/main.tsx`, `Dashboard.tsx`, `Charts.tsx` and `src/views/` implement the React 19 interface.
+  Use Tailwind v4 in `src/index.css`, shared Radix primitives, Recharts and Lucide.
   Vite builds the client. Keep strict TypeScript and use TanStack Query in `src/data.ts` for public data.
 - `src/Account.tsx` and `src/Training.tsx` separate guest storage and authenticated workspaces.
-- `server/start.ts` runs Fastify and one worker. `server/api.ts` validates HTTP inputs with Zod.
+- `server/start.ts` runs Fastify and one demand-driven worker in `server/worker.ts`. `server/api.ts` validates HTTP inputs with Zod.
   Keep same-origin APIs, bounded requests, parameterized SQL and generic error responses.
 - `server/cf.ts` owns Codeforces access. `server/sync.ts` owns jobs, checkpoints and publication.
   `server/analytics.ts`, `server/peers.ts` and `src/calendar.ts` define metrics and recommendations.
@@ -55,13 +57,14 @@ Use `docker compose stop` to stop the database while retaining its volume.
 
 - Route all upstream calls through the shared client. Space starts at least 2,150 ms apart across
   endpoints and retries. Honor Retry-After, coalesce duplicates and bound retries with backoff.
-  Keep a single worker replica until coordination is shared. Use the public API without HTML scraping.
+  Keep one worker and a direct database session for advisory locks. No idle SQL polling.
+  Use `/api/live` for host probes and `/api/health` for manual readiness checks. Use the public API without HTML scraping.
 - Deduplicate submission IDs per handle. Use `key()` in `server/cf.ts` for problem identity.
   Determine lifetime firsts before inclusive window filters. Store absolute instants and apply one
   selected IANA zone consistently. Separate activity, any OK and first OK. Never invent missing
   activity or force agreement with official totals. See [algorithms](docs/ALGORITHMS.md).
-- Preserve optional Google OIDC, PKCE, state, nonce, token validation and session rotation in
-  `server/auth.ts`. Derive ownership from the authenticated session. A handle proves no ownership.
+- Preserve optional GitHub OAuth and Google OIDC, PKCE, state, nonce, token validation and session rotation in
+  `server/auth.ts` and `server/github.ts`. Keep stable provider identities separate. Derive ownership from the authenticated session. A handle proves no ownership.
   Check Origin and CSRF on private writes. Validate documents and versions in the workspace API.
 - Keep credentials, cookies, callback queries, personal data and dumps out of Git and logs.
   Keep test-only identity helpers outside production. Review [authentication](docs/AUTHENTICATION.md)

@@ -1,84 +1,50 @@
-# CF Intelligence handoff
+# CF Intelligence · release handoff
 
-## Start here
+Read [AGENTS.md](../AGENTS.md) first. CF Intelligence turns public Codeforces history into
+evidence-based diagnostics, adaptive practice and private training journals. The release target is **₹0**
+including storage, domain and login. No paid fallback, automatic billing, trials or keep-alives.
 
-Read [AGENTS.md](../AGENTS.md) and this file before implementation. The objective is to turn public
-Codeforces submissions into reproducible analytics and useful personal practice while protecting private records.
+## Establish the checkout
 
-**Implementation baseline** · [v2-development](https://github.com/shashank2401/cf-visualizer/tree/v2-development)
-at [f9d11e6](https://github.com/shashank2401/cf-visualizer/commit/f9d11e657e0e637c53a3a3431ef41b5a9e1ac886).
-This handoff adds documentation after that checkpoint. Check the actual tip on every checkout.
+Work on `v2-development`. Verify the actual tip before editing. Preserve user changes and leave main alone.
+Check `git status -sb`, `git log -1 --format='%H %s'` and `git merge-base --is-ancestor 354ccf5 HEAD`.
+The release documentation follows that test checkpoint. Inspect the current source and later commits.
 
-```sh
-git status -sb
-git branch --show-current
-git log -1 --format='%H %s'
-git merge-base --is-ancestor f9d11e6 HEAD
-```
-
-Confirm the branch is `v2-development` and the ancestry check succeeds. Inspect changes since the baseline
-and relevant source before editing. Preserve user edits. Leave `main` untouched.
-
-## Evidence and release status
-
-- **Iteration 3 remediation & final fixes verified on remote CI (2026-12-14).** Remote `origin/v2-development`
-  at `d2081eee4dc3547fd648e002852e1e241e9e30ba` passed all GitHub Actions checks in run `49261287406` (`41/41`
-  Vitest tests, `5/5` Playwright tests, lint, typecheck, build, `pnpm audit`). All 18 findings from
-  [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) and all 4 follow-up findings (`FR-01`–`FR-04`) from
-  [FINAL_REVIEW.md](FINAL_REVIEW.md) are resolved.
-- **Iteration 4 UI redesign (Phases 1–5 complete) implemented on branch `ui-redesign` (2026-12-14).**
-  See [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md). Built on `ui-redesign` branched from `d2081ee` with zero backend changes:
-  - **Foundation:** Tailwind CSS v4 (`@tailwindcss/vite`), self-hosted Inter & JetBrains Mono variable fonts,
-    selective Radix UI primitives (`Dialog`/`Sheet`, `Popover`, `Tooltip`, `Slot`), reusable
-    `src/components/ui/*` library, shared `ProblemLink`/`VerdictBadge`/`RatingPill`, searchable `ZonePicker`,
-    `⌘K` `HandleSwitcher`, and `Heatmap`.
-  - **All surfaces redesigned:** `Landing` (`src/views/Landing.tsx`), `Dashboard` shell & `AccountMenu`
-    (`src/Dashboard.tsx`, `src/Account.tsx`), `Overview` & Recharts (`src/views/Overview.tsx`, `src/Charts.tsx`),
-    `Skills` (`src/views/Skills.tsx`), `Contests` (`src/views/Contests.tsx`), `Submissions`
-    (`src/views/Submissions.tsx`), `Compare` & `Peers` (`src/views/Compare.tsx`), and `Practice` & `Revision`
-    (`src/Training.tsx`, replacing `window.confirm()` with an accessible Radix confirmation dialog).
-    Removed `src/styles/legacy.css`, unused `src/components/ui/dropdown-menu.tsx`, and unused
-    `@radix-ui/react-dropdown-menu`.
-  - **Fresh local validation on `ui-redesign` (all PASS):** `pnpm lint`, `pnpm typecheck`, `pnpm test`
-    (**41/41**), `pnpm build`, `pnpm e2e` (**6/6**, including new regression test for `⌘K` handle switcher,
-    expandable skill diagnostics, Radix session-delete confirmation dialog, and revision queue filters),
-    `pnpm audit` (`0` vulnerabilities), `git diff --check`, and visual QA across desktop (`1920×1080`,
-    `1440×900`), tablet (`1024×768`), and mobile (`390×844`) in light & dark themes (zero horizontal overflow,
-    zero console errors).
-- **Upcoming deployment budget constraint (recorded 2026-12-14, not yet implemented):**
-  - The hosting budget is **strictly ₹0/month**, including database and domain.
-  - Cold starts and on-demand synchronization are accepted for this portfolio side project.
-  - Do **not** assume paid hosting (e.g., Hetzner `CX23` or paid Fly.io) for deployment; adapt the
-    deployment architecture in the next iteration to fit ₹0/month free-tier constraints while preserving
-    security, rate-limit spacing, and data integrity.
-- **Remaining operational launch gates:** Adapting deployment and sync scheduling for the ₹0/month constraint,
-  real Google OAuth round-trip behind HTTPS, verified `TRUST_PROXY` client IP isolation behind the selected
-  free-tier proxy, removal/replacement of incompatible `vercel.json`, and an executed backup/restore drill.
-
-## Priorities in order
-
-1. Review the complete `ui-redesign` branch on GitHub and merge into `v2-development` (only after explicit
-   approval) with remote CI verification.
-2. Design and implement the **₹0/month** deployment adaptation (free-tier web host + free-tier PostgreSQL +
-   free subdomain/HTTPS, cold-start and on-demand sync handling, `/privacy` page, retiring `vercel.json`).
-3. Verify real Google OAuth round-trip, `TRUST_PROXY` client IP isolation, and backup/restore drill on the
-   deployed staging environment.
-4. Promote to public production only after explicit approval and passing all staging gates above.
-
-**Deferred post-launch** · `schema_migrations` version table (before next non-idempotent DDL), keyset cursor
-pagination (`AUD-18`), CSRF-protected `POST`/Blob export (`AUD-16`), and richer coaching features.
-
-## What exists and where to look
-
-| Implementation | Entry points and rationale |
+| Stage | Checkpoint and scope |
 |---|---|
-| Iteration 1 · `288656a` to `d1c90a1` | Replaced limited client history with paginated public sync, PostgreSQL snapshots, profile and rating charts, skills, contests, submissions, comparisons, guest practice and revision. |
-| Iteration 2 · `43188fb`, `ad80c89`, `f8adcb9`, `f9d11e6` | Added calendar-aware metrics, staged refreshes, optional identity, private workspaces, adaptive sessions, feedback, review history, contest timelines and responsive reports. |
-| Client | `src/main.tsx` routes, `data.ts` public query caching, `Dashboard.tsx` filters and reports, `Charts.tsx` plots, `Account.tsx` identity and `Training.tsx` session and journal state. |
-| HTTP and jobs | `server/start.ts` serves the Vite build and runs the worker. `api.ts` validates requests. `cf.ts` serializes upstream calls. `sync.ts` persists jobs so browser disconnects do not lose progress. |
-| Evidence | `server/analytics.ts` computes streaks, skills, contest observations and deterministic rankings. `server/peers.ts` summarizes local cohorts. `src/calendar.ts` converts civil dates. |
-| Storage | `server/migrate.ts` applies `schema.sql`, `002-private.sql` and `003-sync.sql` transactionally. Versioned JSONB simplifies atomic workspace saves. A stale write returns 409. |
-| Security and tests | `server/auth.ts` checks identity and ownership. `server/workspace.ts` validates documents and merges guest records. Inspect `tests/*.test.ts`, `tests/interrupt.ts` and `e2e/*.spec.ts`. Keep `tests/provider.ts` and `tests/browser-server.ts` isolated. |
+| 1–2 | `d1c90a1` and `f9d11e6` established SQL history, calendar metrics, Fastify, Google OIDC and private practice. |
+| 3 | `d2081ee` includes [audit remediation](REMEDIATION.md), final review fixes, proxy parsing, quotas, persistent cooldowns, bounded caches and CI setup corrections. The early pnpm failure is historical. |
+| 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
+| 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
+
+## Evidence and next actions
+
+- **Verified locally in Iteration 5** · frozen install, migrations, lint, strict types, 45 Vitest tests,
+  production build, six Playwright workflows and audit with no known vulnerabilities. A live public
+  lookup completed and the pool drained after idle. Local public-schema restore counts matched.
+  Check [Actions](https://github.com/shashank2401/cf-visualizer/actions) against the current SHA.
+- **Historical** · [independent audit](INDEPENDENT_AUDIT.md), [final review](FINAL_REVIEW.md)
+  and [UI plan](UI_REDESIGN_PLAN.md) describe earlier revisions. Use the current deployment guide
+  for hosting, authentication and operational decisions.
+- **Conditional** · one Render Free web service and Neon Free PostgreSQL. Confirm free eligibility,
+  hard billing stops and proxy boundaries before proceeding. Follow [the checklist](LAUNCH_CHECKLIST.md).
+- **Unverified** · no provider account setup, deployment, real GitHub or Google callback, hosted restore,
+  load or free-tier sleep test. First verify guests, outbound Codeforces access, TLS, IP isolation and
+  database recovery. Enable only tested providers after disposable account checks, then seek approval.
+- Keep one worker. Large histories remain memory-sensitive. Polling stops after 200 status updates.
+  Reopen pending profiles after sleep. No new features or redesign required for release.
+
+## Navigation
+
+- `src/main.tsx`, `src/Dashboard.tsx`, `src/views/`, `src/components/ui/` and `src/index.css`
+  implement the shell, privacy, analytics, Tailwind v4 and Radix controls. `src/data.ts` owns polling.
+- `src/Account.tsx` and `src/Training.tsx` separate guests from private workspaces. Review
+  `server/auth.ts`, `server/github.ts` and `server/workspace.ts` for session ownership, CSRF,
+  provider separation, account quotas and export. Never log secrets, codes or journal contents.
+- `server/start.ts` and `worker.ts` coordinate lifecycle and locks. `sync.ts` publishes staged rows,
+  `cf.ts` serializes requests, `api.ts` exposes reports and probes, `db.ts` sets TLS and pool limits.
+  Keep migrations ordered in `server/migrate.ts`. See `tests/release.test.ts`, `tests/reliability.test.ts`,
+  `tests/security.test.ts` and `e2e/` before changing recovery or authentication.
 
 ## Local startup
 
@@ -116,25 +82,12 @@ For test commands and disposable database requirements see [AGENTS.md](../AGENTS
   A preferred handle is unverified. Peer averages reflect a small local sample. Skill scores are heuristics.
 - First loads publish progressively. Refreshes stage rows until successful completion. Retain the shared
   2,150 ms request spacing and Retry-After handling. Offset drift, delayed rejudges, disappeared rows,
-  in-memory backoff across restarts and large-history aggregation remain review areas.
+  in-memory catalog retry timing and large-history aggregation remain review areas.
 
-## Identity and operations
+## References
 
-Google OIDC code flow with PKCE, state, nonce and signed-token checks is implemented. Login is optional.
-Identity uses issuer and subject. Private workspaces are scoped by session account and normalized handle.
-Review HttpOnly cookie rotation, expiry, Origin and CSRF checks, guest import consent and deletion cascades.
-Never store secrets in client variables, Git or logs.
+[Architecture](ARCHITECTURE.md) · [OAuth](AUTHENTICATION.md) · [Security and recovery](SECURITY.md) ·
+[Free hosting](DEPLOYMENT_PLAN.md) · [Engineering guide](LEARNING_GUIDE.md) · [Progress](PROGRESS.md)
 
-Follow [AUTHENTICATION.md](AUTHENTICATION.md) for consent, test users and a Google Web client.
-Set server-only `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `APP_ORIGIN`. For Vite use
-`http://localhost:5173` with exact redirect `http://localhost:5173/api/auth/callback`.
-Use port 3001 for the built app and separate HTTPS origins and clients for staging and production.
-
-**Hosting assumption** · One always-on Node service behind HTTPS plus persistent PostgreSQL is the
-initial design. The existing Vercel SPA rewrite cannot run the worker. Plan least-privilege database
-access, migrations, encrypted backups, restoration drills, proxy limits, monitoring and graceful shutdown.
-Scaling beyond one replica requires shared quota enforcement and job leases. No provider is selected here.
-
-See [architecture](ARCHITECTURE.md), [security and recovery](SECURITY.md) and [learning guide](LEARNING_GUIDE.md).
-After important work update affected guides and this handoff with changes, checkpoint, checks and outcomes,
-open issues and next steps. Preserve focused local commits. Never push, merge or deploy without explicit approval.
+After important work update this handoff and affected guides with the checkpoint, changes, evidence,
+unresolved issues and next steps. Preserve focused commits. Never publish, merge or deploy without explicit approval.
