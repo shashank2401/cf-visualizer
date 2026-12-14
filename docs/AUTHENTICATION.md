@@ -65,7 +65,8 @@ credentials disables new logins. Revoke existing sessions separately.
 GitHub's [web flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
 and [PKCE feature definition](https://github.com/github/docs/blob/651167213261267bbf4c66af2c9833ceacd86a67/data/features/pkce_support.yml)
 support S256 on GitHub.com. Signed Google fixtures and mocked GitHub token/user responses exercise
-the real backend. Neither live round trip has been verified.
+the real backend. The operator confirmed a successful GitHub round trip on
+https://cf-intelligence.onrender.com using the callback path above. Live Google login remains unverified.
 
 ## Google eligibility on a shared hostname
 

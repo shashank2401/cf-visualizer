@@ -2,7 +2,7 @@ services:
   - type: web
     name: cf-intelligence
     runtime: node
-    branch: v2-development
+    branch: main
     plan: free
     autoDeployTrigger: "off"
     buildCommand: NODE_ENV=development npx --yes pnpm@11.25.0 install --frozen-lockfile && npx --yes pnpm@11.25.0 build

@@ -52,3 +52,9 @@ build, six Chromium workflows and dependency audit passed. Public sync succeeded
 restore first collided with the default public schema. A fresh isolated restore with clean/if-exists matched
 counts. No private workspaces were present in the drill. No public deployment or real OAuth exchange.
 Check the final SHA in Actions. Follow LAUNCH_CHECKLIST.md for user-owned launch gates.
+
+## Production release · 14 December 2026
+
+Operator confirmed the [live deployment](https://cf-intelligence.onrender.com), GitHub sign-in,
+settings, healthy probes and Codeforces sync. Runtime unchanged since `3484d50`. Local suite and
+disposable restore passed. See [handoff](HANDOFF.md) for verification limits and branch switching.

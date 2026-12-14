@@ -1,6 +1,6 @@
 # Deployment decision · ₹0 per month
 
-**Conditional choice, 14 December 2026** — one Render Free Node web service and one Neon Free
+**Production architecture, 14 December 2026** — one Render Free Node web service and one Neon Free
 Postgres project in nearby regions. Use the assigned HTTPS hostname. The database outlives a
 web process. A single origin keeps the API, cookies, OAuth callbacks and Vite assets together.
 No separate worker service, paid domain, scheduled pings, paid authentication or expiring credits.
@@ -11,7 +11,8 @@ No separate worker service, paid domain, scheduled pings, paid authentication or
 
 The cloud proxy denied direct access to provider documentation sites (HTTP CONNECT 403).
 Official GitHub sources were available for the facts marked **verified** below. Links to the
-other provider pages are for rechecking before signup. No hosted resources were created.
+other provider pages are for rechecking before signup. The operator subsequently confirmed both Free plans,
+Singapore hosting, GitHub login and live Codeforces access. The comparison below records prelaunch research.
 
 | Candidate | Evidence, limits and decision |
 |---|---|
@@ -23,7 +24,7 @@ other provider pages are for rechecking before signup. No hosted resources were 
 
 Both database services are remote PostgreSQL options, independent of the web runtime and OAuth.
 The app needs outgoing HTTPS to Codeforces and enabled identity providers plus TCP/TLS to Postgres.
-Provider-specific connectivity, cold-start times, subdomain acceptance and signup screens remain untested.
+Hosted cold-start times, Google eligibility and actual quota consumption remain unmeasured.
 Use a **direct** Neon endpoint. [Neon pooling](https://neon.com/docs/connect/connection-pooling)
 uses transaction mode, incompatible with the session advisory lock. postgres.js pools up to four
 direct connections locally, closes idle connections after 20 seconds and validates TLS in production.

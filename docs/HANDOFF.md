@@ -26,11 +26,13 @@ The release documentation follows that test checkpoint. Inspect the current sour
 - **Historical** · [independent audit](INDEPENDENT_AUDIT.md), [final review](FINAL_REVIEW.md)
   and [UI plan](UI_REDESIGN_PLAN.md) describe earlier revisions. Use the current deployment guide
   for hosting, authentication and operational decisions.
-- **Conditional** · one Render Free web service and Neon Free PostgreSQL. Confirm free eligibility,
-  hard billing stops and proxy boundaries before proceeding. Follow [the checklist](LAUNCH_CHECKLIST.md).
-- **Unverified** · no provider account setup, deployment, real GitHub or Google callback, hosted restore,
-  load or free-tier sleep test. First verify guests, outbound Codeforces access, TLS, IP isolation and
-  database recovery. Enable only tested providers after disposable account checks, then seek approval.
+- **Release** · application checkpoint `3484d50`. The operator confirmed Render Free Singapore,
+  Neon Free direct, GitHub login, settings, sync and healthy probes on
+  [production](https://cf-intelligence.onrender.com). The cloud network blocked independent HTTP checks
+  and Render documentation. Local verification passed again (45 unit/integration, six browser tests,
+  lint, types, build, audit and disposable restore). Provider exchanges used fixtures locally.
+- **Operations** · after green main CI, follow the [branch switch](LAUNCH_CHECKLIST.md) and verify
+  the deployed SHA. Production restore, per-client proxy isolation, sleep and Google remain unverified.
 - Keep one worker. Large histories remain memory-sensitive. Polling stops after 200 status updates.
   Reopen pending profiles after sleep. No new features or redesign required for release.
 

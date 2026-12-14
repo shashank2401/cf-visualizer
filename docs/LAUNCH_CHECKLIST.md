@@ -1,14 +1,38 @@
-# First launch · CF Intelligence
+# Production updates · CF Intelligence
+
+[Live service](https://cf-intelligence.onrender.com) · Render Free Singapore with direct Neon Free PostgreSQL.
+The operator deployed from `v2-development`. Use the existing service and keep the same hostname.
+
+1. Confirm green CI for the approved main SHA. Follow the [backup procedure](SECURITY.md#backup-and-restore-exercise)
+   on a trusted machine. Restore only to an isolated empty database. Never paste secrets into chat.
+2. Render Dashboard → cf-intelligence → Settings → Build & Deploy. Keep Auto-Deploy off.
+   Edit Branch to `main` and save. Check Events for a deployment. If none started for the target
+   SHA, choose Manual Deploy → Deploy a specific commit and select it once.
+3. Keep Free, one instance, health check `/api/live`, production settings below and
+   `APP_ORIGIN=https://cf-intelligence.onrender.com`. Preserve the direct database URL and GitHub
+   credentials. The callback stays `https://cf-intelligence.onrender.com/api/auth/github/callback`.
+4. Keep `TRUST_PROXY=false`. The [Render web service docs](https://render.com/docs/web-services)
+   were inaccessible during release verification. A successful health response cannot establish
+   header sanitization or hop count. Shared proxy addresses may share limits (180 requests/minute
+   by default and 12/minute for sync). If investigating 429s, compare remaining rate-limit headers
+   on one normal GET per network within a minute. Do not exhaust quotas. Require Render confirmation
+   of the trusted path and header handling before narrowing trust to verified proxies.
+5. Check Events and Logs for a healthy deploy, then run section 4 below. Confirm GitHub sign-in
+   and existing settings. Check Neon compute, transfer and storage after normal use and idle time.
+   Keep free limits and avoid scheduled readiness probes.
+
+---
+
+## Reference for a fresh installation
 
 The repository includes the app, migrations, [Render settings](../render.yaml), health endpoints and tests.
-**You control account creation, secrets, billing choices, deployment and release approval.** No service
-has been provisioned. Dashboard labels can change. Check the [cost and evidence table](DEPLOYMENT_PLAN.md)
+**You control account creation, secrets, billing choices, deployment and release approval.** The service already exists. Skip provisioning for updates. Dashboard labels can change. Check the [cost and evidence table](DEPLOYMENT_PLAN.md)
 before proceeding. Stop if a checkout screen asks for payment, a card, credits, a trial or metered overages.
 
 ## 1. Confirm the version
 
 - [ ] On [GitHub Actions](https://github.com/shashank2401/cf-visualizer/actions) confirm the intended
-  `v2-development` commit passed **Verify CF Intelligence**. Keep `main` unchanged.
+  `main` commit passed **Verify CF Intelligence**. Use only an approved release.
 - [ ] Use free personal accounts and separate workspaces without a payment method. Confirm no paid
   features or automatic upgrades and that exhausting quotas suspends service without charging.
   Never add keep-alive traffic. Review the free allowances after each provider plan change.
@@ -28,7 +52,7 @@ before proceeding. Stop if a checkout screen asks for payment, a card, credits, 
 - [ ] Sign in to [Render](https://dashboard.render.com). Use the free Hobby workspace. Select
   **New → Web Service → Git Provider → GitHub**. Grant access only to
   `shashank2401/cf-visualizer`. Choose **Connect**. Use **Web Service**, not Static Site or Background Worker.
-- [ ] Pick a unique name, the nearest region, branch **v2-development**, root directory blank,
+- [ ] Pick a unique name, the nearest region, branch **main**, root directory blank,
   runtime **Node**, instance type **Free**, one instance. Leave disks, preview instances, cron,
   databases, paid features and auto-deploy off. Do not also create a Blueprint service.
 - [ ] Enter the following **Build Command**. It uses the pinned package manager and build dependencies.

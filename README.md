@@ -3,7 +3,7 @@
 **Read your history. Train with precision.** Explore a public Codeforces profile, examine the evidence
 behind a difficult contest and build a practice session that targets specific weaknesses.
 
-**Live demo** · Pending deployment and live verification
+[**Open CF Intelligence**](https://cf-intelligence.onrender.com) · Guest access and GitHub sign-in
 
 [Launch guide](docs/LAUNCH_CHECKLIST.md) · [How the numbers work](docs/ALGORITHMS.md) · [Engineering guide](docs/LEARNING_GUIDE.md)
 
@@ -89,8 +89,9 @@ controlled responses. A successful hosted OAuth round trip requires separate val
 
 ## Free hosting and limits
 
-Follow the [beginner checklist](docs/LAUNCH_CHECKLIST.md) for one Render Free web service, a direct Neon
-Free connection and the assigned HTTPS subdomain. Confirm hard spending limits before signup.
+One Render Free service in Singapore serves the UI and API with a direct Neon Free PostgreSQL connection.
+The first request can take longer while the service or database wakes. Sync resumes on demand.
+Google sign-in is optional and unverified on this host. See the [operations checklist](docs/LAUNCH_CHECKLIST.md).
 [Deployment trade-offs and measurements](docs/DEPLOYMENT_PLAN.md) · [Render configuration](render.yaml)
 
 No uptime guarantee. Quotas can interrupt service, large reports consume memory, and rejudges can lag.
