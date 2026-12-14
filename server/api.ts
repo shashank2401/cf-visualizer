@@ -1,10 +1,14 @@
 import { settings } from "./workspace.ts";
 export let heartbeat = 0;
+export let cooldownUntil = 0;
 export function beat() {
   heartbeat = Date.now();
 }
+export function setCooldown(until: number) {
+  cooldownUntil = until;
+}
 import { auth, google } from "./auth.ts";
-import { zones } from "../src/calendar.ts";
+import { normalizeZone } from "../src/calendar.ts";
 import { peers } from "./peers.ts";
 import Fastify from "fastify";
 import helmet from "@fastify/helmet";
@@ -12,7 +16,7 @@ import limit from "@fastify/rate-limit";
 import assets from "@fastify/static";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { sql } from "./db.ts";
+import { config, sql, UserError, type TrustProxy } from "./db.ts";
 import {
   handle,
   type Info,
@@ -23,9 +27,14 @@ import {
 import { analyze, forensic, modes, recommend } from "./analytics.ts";
 import { enqueue } from "./sync.ts";
 const params = z.object({ h: handle });
+const zoneSchema = z
+  .string()
+  .default("UTC")
+  .transform((v) => normalizeZone(v) ?? "")
+  .refine((v) => v.length > 0, "Unsupported timezone.");
 const filters = z
   .object({
-    zone: z.enum(zones).default("UTC"),
+    zone: zoneSchema,
     until: z.iso.date().optional(),
     verdict: z.string().max(48).optional(),
     language: z.string().max(80).optional(),
@@ -105,11 +114,16 @@ async function overview(h: string, f = filters.parse({})) {
   };
 }
 export type Overview = Awaited<ReturnType<typeof overview>>;
-export async function app(serve = false, provider = google()) {
+export async function app(
+  serve = false,
+  provider = google(),
+  trustProxy: TrustProxy = config.TRUST_PROXY,
+) {
   const api = Fastify({
     logger: serve,
     logController: new Fastify.LogController({ disableRequestLogging: true }),
     bodyLimit: 4096,
+    trustProxy,
   });
   await api.register(helmet, {
     contentSecurityPolicy: {
@@ -121,39 +135,54 @@ export async function app(serve = false, provider = google()) {
   });
   await api.register(limit, { max: 180, timeWindow: "1 minute" });
   api.setErrorHandler((e, req, reply) => {
+    if (e instanceof UserError)
+      return reply.code(e.statusCode).send({ error: e.message });
     const code =
       e instanceof z.ZodError
         ? 400
         : e instanceof Error && "statusCode" in e
           ? Number(e.statusCode)
           : 500;
+    const unsupportedZone =
+      e instanceof z.ZodError &&
+      e.issues.some((i) => i.path.includes("zone"));
     reply.code(code).send({
       error:
         code === 413
           ? "Request too large. Reduce the amount of data and retry."
-          : code === 400 && req.url.startsWith("/api/private/")
-            ? "Invalid account settings or training data. Check lengths and limits."
-            : code === 400 && req.url.endsWith("/practice")
-              ? "Check the practice settings and difficulty range."
-              : code === 400
-                ? "Invalid handle or filter."
-                : code === 429
-                  ? "Too many requests. Please wait."
-                  : "Request failed. Try again later.",
+          : unsupportedZone
+            ? "Unsupported timezone. Choose a standard IANA timezone."
+            : code === 400 && req.url.startsWith("/api/private/")
+              ? "Invalid account settings or training data. Check lengths and limits."
+              : code === 400 && req.url.endsWith("/practice")
+                ? "Check the practice settings and difficulty range."
+                : code === 400
+                  ? "Invalid handle or filter."
+                  : code === 429
+                    ? "Too many requests. Please wait."
+                    : "Request failed. Try again later.",
     });
   });
   await api.register(async (scoped) => auth(scoped, provider));
   api.get("/api/health", async () => {
     const [queue] =
       await sql`select count(*)::int depth from profiles where state='queued'`;
+    const now = Date.now();
+    const inCooldown = cooldownUntil > now;
+    const worker = !heartbeat
+      ? "inactive"
+      : now - heartbeat >= 90000
+        ? "delayed"
+        : inCooldown
+          ? "cooldown"
+          : "running";
     return {
       ok: true,
       queue: queue.depth,
-      worker: heartbeat
-        ? Date.now() - heartbeat < 90000
-          ? "running"
-          : "delayed"
-        : "inactive",
+      worker,
+      ...(inCooldown
+        ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
+        : {}),
     };
   });
   api.post(

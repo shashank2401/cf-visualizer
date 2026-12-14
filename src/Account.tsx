@@ -9,12 +9,13 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { UserRound, X } from "lucide-react";
 import type { Account } from "../server/auth";
-import { zones } from "./calendar";
+import { normalizeZone, zones } from "./calendar";
 import { load } from "./data";
 type Session = { user: Account | null; enabled: boolean };
 export const Identity = createContext<Session | undefined>(undefined);
 export const Clock = createContext("UTC");
-const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const local =
+  normalizeZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? "UTC";
 export function Zone({
   value,
   set,
@@ -22,10 +23,11 @@ export function Zone({
   value: string;
   set: (zone: string) => void;
 }) {
+  const safe = normalizeZone(value) ?? "UTC";
   return (
     <select
       aria-label="Timezone"
-      value={value}
+      value={safe}
       onChange={(e) => set(e.target.value)}
     >
       {zones.map((z) => (
@@ -87,7 +89,11 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     <Identity.Provider value={session}>
       <Clock.Provider
         key={session?.user?.csrf ?? "guest"}
-        value={session?.user?.zone ?? localStorage.getItem("cf-zone") ?? "UTC"}
+        value={
+          normalizeZone(session?.user?.zone) ??
+          normalizeZone(localStorage.getItem("cf-zone")) ??
+          "UTC"
+        }
       >
         {children}
       </Clock.Provider>

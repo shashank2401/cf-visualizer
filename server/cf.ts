@@ -1,5 +1,4 @@
 import { z } from "zod";
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export const handle = z
   .string()
   .regex(/^[a-zA-Z0-9_.-]{1,24}$/)
@@ -53,28 +52,95 @@ export function key(p: Problem) {
       : [p.contestId, p.index],
   );
 }
+export const INLINE_RETRY_CAP_MS = 15_000;
+export const MAX_COOLDOWN_MS = 3_600_000;
+export function sleep(ms: number, signal?: AbortSignal) {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted)
+    return Promise.reject(
+      signal.reason ?? new DOMException("Aborted", "AbortError"),
+    );
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+export function parseRetryAfter(raw: string | null, now = Date.now()): number {
+  const value = (raw ?? "").trim();
+  if (!value) return 0;
+  if (/^-?\d+(\.\d+)?$/.test(value)) {
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+    return Math.min(MAX_COOLDOWN_MS, Math.round(seconds * 1000));
+  }
+  const dateMs = Date.parse(value);
+  if (!Number.isFinite(dateMs) || dateMs <= now) return 0;
+  return Math.min(MAX_COOLDOWN_MS, Math.round(dateMs - now));
+}
 export class RemoteError extends Error {}
+export class CooldownError extends Error {
+  readonly until: number;
+  constructor(until: number) {
+    super("Codeforces rate limit active. Retrying after cooldown.");
+    this.until = until;
+  }
+}
 const envelope = z.discriminatedUnion("status", [
   z.object({ status: z.literal("OK"), result: z.unknown() }),
   z.object({ status: z.literal("FAILED"), comment: z.string() }),
 ]);
-export function client(send = fetch) {
+export type CFRequest = <T>(
+  method: "user.info" | "user.status" | "user.rating" | "problemset.problems",
+  params: Record<string, string>,
+  schema: z.ZodType<T>,
+) => Promise<T>;
+export type CFClient = CFRequest & {
+  setNext(untilMs: number): void;
+  getNext(): number;
+};
+export function client(
+  send = fetch,
+  opts: {
+    signal?: AbortSignal;
+    onCooldown?: (until: number) => void | Promise<void>;
+  } = {},
+): CFClient {
   let tail = Promise.resolve(),
     next = 0;
   const pending = new Map<string, Promise<unknown>>();
   function schedule(url: string) {
     const run = tail.then(async () => {
-      if (next > Date.now()) await sleep(next - Date.now());
+      const wait = next - Date.now();
+      if (wait > INLINE_RETRY_CAP_MS) throw new CooldownError(next);
+      if (wait > 0) await sleep(wait, opts.signal);
+      if (opts.signal?.aborted)
+        throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
       next = Date.now() + 2150;
+      const timeout = AbortSignal.timeout(20000);
+      const signal = opts.signal
+        ? AbortSignal.any([timeout, opts.signal])
+        : timeout;
       const res = await send(url, {
-        signal: AbortSignal.timeout(20000),
+        signal,
         redirect: "error",
       });
       if (res.status === 429 || res.status >= 500) {
-        const raw = res.headers.get("retry-after");
-        const retry =
-          Number(raw) || (raw ? (Date.parse(raw) - Date.now()) / 1000 : 0);
-        if (retry > 0) next = Math.max(next, Date.now() + retry * 1000);
+        const delayMs = parseRetryAfter(res.headers.get("retry-after"));
+        if (delayMs > 0) {
+          const until = Date.now() + delayMs;
+          next = Math.max(next, until);
+          if (delayMs > INLINE_RETRY_CAP_MS) {
+            await opts.onCooldown?.(next);
+            throw new CooldownError(next);
+          }
+        }
         throw Error("busy");
       }
       if (!res.ok)
@@ -104,16 +170,21 @@ export function client(send = fetch) {
       try {
         return await schedule(url);
       } catch (e) {
-        if (e instanceof RemoteError) throw e;
+        if (
+          e instanceof RemoteError ||
+          e instanceof CooldownError ||
+          opts.signal?.aborted
+        )
+          throw e;
         if (i >= 2)
           throw new RemoteError(
             "Codeforces temporarily unavailable. Retry later.",
           );
-        await sleep(2200 * 2 ** i + Math.random() * 400);
+        await sleep(2200 * 2 ** i + Math.random() * 400, opts.signal);
       }
     }
   }
-  return function request<T>(
+  const request = function request<T>(
     method: "user.info" | "user.status" | "user.rating" | "problemset.problems",
     params: Record<string, string>,
     schema: z.ZodType<T>,
@@ -129,7 +200,12 @@ export function client(send = fetch) {
         retry(url).finally(() => pending.delete(url)),
       );
     return pending.get(url)!.then((data) => schema.parse(data));
+  } as CFClient;
+  request.setNext = (untilMs: number) => {
+    next = Math.max(next, untilMs);
   };
+  request.getNext = () => next;
+  return request;
 }
 export const request = client();
 export const size = 500;
@@ -140,10 +216,13 @@ export async function pages(
   save: (batch: Sub[], next: number) => Promise<void>,
   stopAt?: number,
   previousHead?: number,
+  signal?: AbortSignal,
 ) {
   let first = previousHead;
   let from = start;
   for (let page = 0; page < 10; page++) {
+    if (signal?.aborted)
+      throw signal.reason ?? new DOMException("Aborted", "AbortError");
     const rows = await get(from);
     if (!page && start === 1) first = rows[0]?.id;
     const end = rows.length < size;
@@ -151,6 +230,8 @@ export async function pages(
     await save(rows, next);
     if (end || rows.some((r) => r.id === stopAt)) {
       if (start > 1 || page > 0) {
+        if (signal?.aborted)
+          throw signal.reason ?? new DOMException("Aborted", "AbortError");
         const head = await get(1);
         await save(head, next);
         if (first !== undefined && !head.some((r) => r.id === first)) return 1;

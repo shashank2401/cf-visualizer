@@ -4,6 +4,7 @@ try {
     await tx.file(new URL("./schema.sql", import.meta.url).pathname);
     await tx.file(new URL("./002-private.sql", import.meta.url).pathname);
     await tx.file(new URL("./003-sync.sql", import.meta.url).pathname);
+    await tx.file(new URL("./004-reliability.sql", import.meta.url).pathname);
   });
 } finally {
   await sql.end();

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { sql } from "./db.ts";
 import {
+  CooldownError,
   key,
   pages,
   request,
@@ -9,10 +10,21 @@ import {
   rating,
   submission,
   RemoteError,
+  type CFRequest,
   type Sub,
   type Problem,
 } from "./cf.ts";
 
+export async function getCooldownUntil(): Promise<number> {
+  const [row] =
+    await sql`select extract(epoch from cooldown_until)::float8 ms from upstream_state where singleton and cooldown_until>now()`;
+  return row ? Math.ceil(row.ms * 1000) : 0;
+}
+export async function setCooldownUntil(untilMs: number) {
+  const until = new Date(untilMs);
+  await sql`insert into upstream_state(singleton,cooldown_until,updated) values(true,${until},now())
+    on conflict(singleton) do update set cooldown_until=greatest(upstream_state.cooldown_until,excluded.cooldown_until),updated=now()`;
+}
 export async function enqueue(h: string, force = false) {
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(74361)`;
@@ -66,7 +78,11 @@ export async function persist(
     await tx`update profiles set progress=case when updated is null then (select count(*) from submissions where handle=${h}) else progress end,cursor_page=${next} where handle=${h}`;
   });
 }
-export async function runJob(fetchCF = request) {
+export async function runJob(
+  fetchCF: CFRequest = request,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) return false;
   const [job] =
     await sql`update profiles set state='syncing' where handle=(select handle from profiles where state='queued' order by requested limit 1 for update skip locked) returning *,reconciled>now()-interval '7 days' incremental`;
   if (!job) return false;
@@ -101,6 +117,7 @@ export async function runJob(fetchCF = request) {
       (batch, next) => persist(h, batch, next, !!job.updated),
       anchor ? Number(anchor.id) : undefined,
       prior ? Number(prior.id) : undefined,
+      signal,
     );
     if (cursor)
       await sql`update profiles set state='queued',requested=now(),cursor_page=${cursor} where handle=${h}`;
@@ -133,6 +150,15 @@ export async function runJob(fetchCF = request) {
         await tx`update profiles set info=${tx.json(info)},progress=(select count(*) from submissions where handle=${h}),state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
       });
   } catch (e) {
+    if (e instanceof CooldownError) {
+      await setCooldownUntil(e.until);
+      await sql`update profiles set state='queued' where handle=${h}`;
+      throw e;
+    }
+    if (signal?.aborted) {
+      await sql`update profiles set state='queued' where handle=${h}`;
+      return false;
+    }
     await sql.begin(async (tx) => {
       await tx`delete from refresh_rows where handle=${h}`;
       await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
@@ -140,8 +166,8 @@ export async function runJob(fetchCF = request) {
   }
   return true;
 }
-export async function catalog() {
-  const { problems: list } = await request(
+export async function catalog(fetchCF: CFRequest = request) {
+  const { problems: list } = await fetchCF(
     "problemset.problems",
     {},
     z.object({ problems: problem.array().min(1) }),

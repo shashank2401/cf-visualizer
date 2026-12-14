@@ -1,12 +1,21 @@
 import * as oidc from "openid-client";
 import cookie from "@fastify/cookie";
 import { createHash, randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { sql } from "./db.ts";
+import { sql, UserError } from "./db.ts";
 import { handle } from "./cf.ts";
-import { zones } from "../src/calendar.ts";
+import { normalizeZone } from "../src/calendar.ts";
 import { workspace, mergeGuest, type Workspace } from "./workspace.ts";
+export const MAX_WORKSPACES_PER_ACCOUNT = 25;
+export const MAX_WORKSPACE_BYTES = 1_000_000;
+export const MAX_ACCOUNT_STORAGE_BYTES = 5_000_000;
+export const MAX_EXPORT_BYTES = 6_000_000;
+const zoneSchema = z
+  .string()
+  .transform((v) => normalizeZone(v) ?? "")
+  .refine((v) => v.length > 0, "Unsupported timezone.");
 const issuer = "https://accounts.google.com";
 const origin = process.env.APP_ORIGIN ?? "http://localhost:3001";
 const secure = origin.startsWith("https://");
@@ -17,6 +26,12 @@ const sid = secure ? "__Host-cfi" : "cfi";
 const flow = secure ? "__Host-flow" : "flow";
 const options = { path: "/", secure, httpOnly: true, sameSite: "lax" } as const;
 const policy = { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } };
+const writePolicy = {
+  config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+};
+const strictPolicy = {
+  config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+};
 export function google(
   id = process.env.GOOGLE_CLIENT_ID,
   secret = process.env.GOOGLE_CLIENT_SECRET,
@@ -52,7 +67,13 @@ function digest(req: FastifyRequest) {
 async function session(req: FastifyRequest) {
   const [row] =
     await sql`select account,preferred,zone,csrf from sessions join accounts on accounts.id=account where digest=${digest(req)} and expires>now()`;
-  return row as (Account & { account: string }) | undefined;
+  if (!row) return undefined;
+  return {
+    account: row.account as string,
+    preferred: row.preferred as string | null,
+    zone: normalizeZone(row.zone as string) ?? "UTC",
+    csrf: row.csrf as string,
+  };
 }
 const profileKey = z.object({ h: handle });
 export async function auth(api: FastifyInstance, provider = google()) {
@@ -159,33 +180,73 @@ export async function auth(api: FastifyInstance, provider = google()) {
         users.set(req, who.account);
       });
       const owner = (req: FastifyRequest) => users.get(req)!;
-      privateApi.post("/logout", async (req, reply) => {
+      privateApi.post("/logout", strictPolicy, async (req, reply) => {
         await sql`delete from sessions where digest=${digest(req)}`;
         return reply.clearCookie(sid, options).send({ ok: true });
       });
-      privateApi.post("/revoke", async (req, reply) => {
+      privateApi.post("/revoke", strictPolicy, async (req, reply) => {
         await sql`delete from sessions where account=${owner(req)}`;
         return reply.clearCookie(sid, options).send({ ok: true });
       });
-      privateApi.put("/settings", async (req) => {
+      privateApi.put("/settings", strictPolicy, async (req) => {
         const body = z
-          .object({ preferred: handle.nullable(), zone: z.enum(zones) })
+          .object({ preferred: handle.nullable(), zone: zoneSchema })
           .strict()
           .parse(req.body);
         await sql`update accounts set preferred=${body.preferred},zone=${body.zone} where id=${owner(req)}`;
         return { ok: true };
       });
-      privateApi.get("/export", async (req, reply) => {
-        const [data] =
-          await sql`select preferred,zone,created,(select json_agg(json_build_object('handle',handle,'data',document,'updated',updated)) from workspaces where account=accounts.id) workspaces from accounts where id=${owner(req)}`;
+      privateApi.get("/export", strictPolicy, async (req, reply) => {
+        const accountId = owner(req);
+        const [acct] =
+          await sql`select preferred,zone,created,(select coalesce(sum(octet_length(document::text)),0)::bigint from workspaces where account=accounts.id) bytes from accounts where id=${accountId}`;
+        if (!acct)
+          return reply.code(404).send({ error: "Account not found." });
+        if (Number(acct.bytes) > MAX_EXPORT_BYTES)
+          throw new UserError(
+            413,
+            "Account export exceeds size limit. Remove unused workspaces before exporting.",
+          );
+        const header = JSON.stringify({
+          preferred: acct.preferred,
+          zone: normalizeZone(acct.zone as string) ?? "UTC",
+          created: acct.created,
+        });
+        const stream = Readable.from(
+          (async function* () {
+            yield header.slice(0, -1) + ',"workspaces":[';
+            let first = true;
+            let emitted = Buffer.byteLength(header) + 16;
+            const cursor =
+              sql`select handle,document,updated from workspaces where account=${accountId} order by handle`.cursor(
+                5,
+              );
+            for await (const batch of cursor) {
+              for (const row of batch) {
+                const entry = JSON.stringify({
+                  handle: row.handle,
+                  data: row.document,
+                  updated: row.updated,
+                });
+                emitted += Buffer.byteLength(entry) + 1;
+                if (emitted > MAX_EXPORT_BYTES) break;
+                yield (first ? "" : ",") + entry;
+                first = false;
+              }
+              if (emitted > MAX_EXPORT_BYTES) break;
+            }
+            yield "]}";
+          })(),
+        );
         return reply
+          .type("application/json; charset=utf-8")
           .header(
             "Content-Disposition",
             'attachment; filename="cf-intelligence.json"',
           )
-          .send(data);
+          .send(stream);
       });
-      privateApi.delete("/account", async (req, reply) => {
+      privateApi.delete("/account", strictPolicy, async (req, reply) => {
         z.object({ confirm: z.literal("DELETE") })
           .strict()
           .parse(req.body);
@@ -200,7 +261,7 @@ export async function auth(api: FastifyInstance, provider = google()) {
       });
       privateApi.put(
         "/workspace/:h",
-        { bodyLimit: 1048576 },
+        { bodyLimit: 1048576, ...writePolicy },
         async (req, reply) => {
           const { h } = profileKey.parse(req.params);
           const { version, document, importGuest } = z
@@ -220,8 +281,26 @@ export async function auth(api: FastifyInstance, provider = google()) {
               importGuest && row
                 ? mergeGuest(row.document as Workspace, document)
                 : document;
-            if (Buffer.byteLength(JSON.stringify(next)) > 1000000)
-              throw Object.assign(Error(), { statusCode: 413 });
+            const bytes = Buffer.byteLength(JSON.stringify(next));
+            if (bytes > MAX_WORKSPACE_BYTES)
+              throw new UserError(
+                413,
+                "Workspace exceeds the 1 MB document limit. Reduce sessions or notes and retry.",
+              );
+            const [usage] =
+              await tx`select count(*)::int workspaces,coalesce(sum(octet_length(document::text)),0)::bigint bytes from workspaces where account=${owner(req)} and handle<>${h}`;
+            if (!row && Number(usage.workspaces) >= MAX_WORKSPACES_PER_ACCOUNT)
+              throw new UserError(
+                413,
+                "Workspace limit reached (max " +
+                  MAX_WORKSPACES_PER_ACCOUNT +
+                  " handles per account). Delete unused data before adding another handle.",
+              );
+            if (Number(usage.bytes) + bytes > MAX_ACCOUNT_STORAGE_BYTES)
+              throw new UserError(
+                413,
+                "Account storage limit reached (max 5 MB across workspaces). Trim older sessions or notes before saving.",
+              );
             await tx`insert into workspaces(account,handle,document) values(${owner(req)},${h},${tx.json(next)}) on conflict(account,handle) do update set document=excluded.document,version=workspaces.version+1,updated=now()`;
             return { version: version + 1, document: next };
           });
