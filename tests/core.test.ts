@@ -130,10 +130,13 @@ it("does not retry permanent failures", async () => {
   ).rejects.toThrow("Handle not found");
   expect(send).toHaveBeenCalledTimes(1);
 });
-it("reserves negative-evidence drills for supported tags, targets speed and progression", () => {
+it("uses labeled diagnostic fallback for Weak topics when evidence is absent, and targets speed and progression", () => {
   const easy = { ...sample(7).problem, rating: 1000, tags: ["implementation"] };
   const hard = { ...sample(8).problem, rating: 1400, tags: ["math"] };
-  expect(recommend([], [easy, hard], 1200, "Weak topics")).toHaveLength(0);
+  const weak = recommend([], [easy, hard], 1200, "Weak topics");
+  expect(weak.length).toBeGreaterThan(0);
+  expect(weak[0].selectionTier).toBeGreaterThanOrEqual(3);
+  expect(weak[0].tierLabel.toLowerCase()).not.toContain("weakness");
   expect(recommend([], [easy, hard], 1200, "Speed")[0].p).toEqual(easy);
   expect(recommend([], [easy, hard], 1200, "Progression")[0].p).toEqual(hard);
 });

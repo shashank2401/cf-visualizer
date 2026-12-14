@@ -100,7 +100,8 @@ describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversi
       },
     ];
 
-    // Confirmed negative-evidence fresh dp (-2 -> +2) must outrank unseen/untagged (0)
+    // V1 score is preserved at -2 while V2 classifies dp by difficulty-adjusted evidence
+    // Weak topics prefers confirmed weaknesses over unseen exploration and labels tiers honestly
     const freshBalanced = recommend(nearRefHist, pool, 1200, "Balanced", nowSec, {
       mode: "Balanced",
       min: 0,
@@ -113,19 +114,22 @@ describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversi
     });
     expect(freshBalanced[0].p.name).toBe("WeakDP");
 
-    // Weak topics mode must NOT admit score=-2 (UI classifies <= -3 as Below reference)
-    expect(
-      recommend(nearRefHist, pool, 1200, "Weak topics", nowSec),
-    ).toHaveLength(0);
-
-    // Adding one more dp failure pushes dp to <= -3 -> Weak topics mode admits it
+    // Adding one more dp failure pushes V1 dp to <= -3 (preserved V1 score)
     const weakHist = [...nearRefHist, sub(6, { verdict: "WRONG_ANSWER" })];
     const dpWeak = analyze(weakHist, 1200, nowSec).skills.find(
       (s) => s.tag === "dp",
     );
     expect(dpWeak!.score!).toBeLessThanOrEqual(-3);
-    const weakRecs = recommend(weakHist, pool, 1200, "Weak topics", nowSec);
-    expect(weakRecs.some((r) => r.p.name === "WeakDP")).toBe(true);
+    // With strong deficit evidence (anchorGap <= -100), V2 Weak topics selects WeakDP in Tier 1
+    const clearWeakHist = [
+      ...weakHist,
+      sub(7, { verdict: "WRONG_ANSWER" }),
+      sub(8, { verdict: "WRONG_ANSWER" }),
+    ];
+    const weakRecs = recommend(clearWeakHist, pool, 1200, "Weak topics", nowSec);
+    const weakDp = weakRecs.find((r) => r.p.name === "WeakDP");
+    expect(weakDp).toBeDefined();
+    expect(weakDp!.selectionTier).toBe(1);
 
     // Explicit options.topic uses requested topic in explanation and does not penalize pure-topic problems
     const dpOnlyPool: Problem[] = [
@@ -143,8 +147,13 @@ describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversi
       fresh: true,
     });
     expect(topicRecs).toHaveLength(2);
-    expect(topicRecs[0].why).toMatch(/^dp · index/);
-    expect(topicRecs[1].score).toBe(topicRecs[0].score);
+    expect(topicRecs[0].why).toMatch(/^dp ·/);
+    expect(topicRecs[1].aim).toBe(topicRecs[0].aim + 100);
+    // Difference is strictly from aim distance (-10), with zero diversity penalty on explicit topic
+    expect(topicRecs[1].score - topicRecs[0].score).toBe(
+      -(Math.abs(1200 - topicRecs[1].aim) - Math.abs(1200 - topicRecs[0].aim)) /
+        10,
+    );
   });
 });
 

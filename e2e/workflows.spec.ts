@@ -257,3 +257,93 @@ test("shows partial retries on mobile and keeps comparison snapshots usable thro
   await expect(page.getByText(/Automatic retries exhausted/)).toHaveCount(0);
   expect(retried).toBe(true);
 });
+
+test("shows structured recommendation diagnostics with one-click recovery and per-item spoiler reveal", async ({
+  page,
+}) => {
+  await page.route("**/api/sample/practice", async (route) => {
+    const body = route.request().postDataJSON() as {
+      options?: { mode?: string; fresh?: boolean };
+    };
+    const opts = body?.options;
+    if (opts?.mode === "Retry" && opts?.fresh) {
+      return route.fulfill({
+        json: {
+          version: 2,
+          catalog: 1,
+          target: 1000,
+          effectiveRating: null,
+          fallbackApplied: null,
+          diagnostics: {
+            catalogSize: 1,
+            legacyUntypedCatalogCount: 0,
+            requestedCount: 4,
+            timeBudgetSlots: 4,
+            effectiveSlotCount: 4,
+            poolSize: 1,
+            afterFormatSafety: 1,
+            afterCompletionExclusion: 1,
+            afterFreshFilter: 0,
+            afterTopicFilter: 0,
+            afterRangeFilter: 0,
+            afterModeEligibility: 0,
+            afterDifficultyWindow: 0,
+            insufficientSkillEvidence: true,
+            noConfirmedWeaknesses: true,
+            bottleneck: "conflict_fresh_retry",
+            explanation:
+              'Retry targets previously attempted problems, which conflicts with "Fresh only".',
+            suggestedActions: [
+              { label: "Turn off Fresh only", patch: { fresh: false } },
+            ],
+          },
+          items: [],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        version: 2,
+        catalog: 1,
+        target: 1000,
+        effectiveRating: null,
+        fallbackApplied: null,
+        diagnostics: {
+          catalogSize: 1,
+          legacyUntypedCatalogCount: 0,
+          requestedCount: 4,
+          timeBudgetSlots: 4,
+          effectiveSlotCount: 4,
+          poolSize: 1,
+          afterFormatSafety: 1,
+          afterCompletionExclusion: 1,
+          afterFreshFilter: 1,
+          afterTopicFilter: 1,
+          afterRangeFilter: 1,
+          afterModeEligibility: 1,
+          afterDifficultyWindow: 1,
+          insufficientSkillEvidence: true,
+          noConfirmedWeaknesses: true,
+          bottleneck: "partial_pool",
+          explanation: "Found 1 of 4 matching problems under your active constraints.",
+          suggestedActions: [],
+        },
+        items: recommend([sub], [], undefined, "Retry"),
+      },
+    });
+  });
+
+  await page.goto("/u/sample/practice");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByLabel("Fresh only").check();
+  await page.getByRole("button", { name: "Generate session" }).click();
+  await expect(page.getByText(/conflicts with "Fresh only"/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Turn off Fresh only" }).click();
+  await expect(page.getByText("Fixture")).toBeVisible();
+  // Tags stay hidden by default
+  await expect(page.getByText("math", { exact: false })).toHaveCount(0);
+  // Per-item reveal exposes tags and rationale
+  await page.getByLabel("Reveal tags for problem 1").click();
+  await expect(page.getByText(/math ·/)).toBeVisible();
+});

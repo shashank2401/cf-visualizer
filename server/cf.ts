@@ -26,6 +26,7 @@ export const problem = z.object({
   problemsetName: z.string().optional(),
   index: z.string(),
   name: z.string(),
+  type: z.string().optional(),
   rating: int.optional(),
   tags: z.array(z.string()),
 });
@@ -56,6 +57,30 @@ export function key(p: Problem) {
       ? [p.problemsetName ?? "", p.index, p.name]
       : [p.contestId, p.index],
   );
+}
+const PROBLEM_ID_RE = /^(\d{1,5})\/([A-Za-z0-9]{1,10})$/;
+export function problemId(p: Problem): string | null {
+  if (
+    p.contestId == null ||
+    !Number.isInteger(p.contestId) ||
+    p.contestId < 1 ||
+    p.contestId >= 100000 ||
+    !/^[A-Za-z0-9]{1,10}$/.test(p.index)
+  )
+    return null;
+  return `${p.contestId}/${p.index}`;
+}
+export function parseProblemId(raw: string): [number, string] | null {
+  const m = PROBLEM_ID_RE.exec(raw);
+  if (!m) return null;
+  const contestId = Number(m[1]);
+  if (!Number.isInteger(contestId) || contestId < 1 || contestId >= 100000)
+    return null;
+  return [contestId, m[2]];
+}
+export function canonicalKeyFromId(raw: string): string | null {
+  const parsed = parseProblemId(raw);
+  return parsed ? JSON.stringify(parsed) : null;
 }
 export const INLINE_RETRY_CAP_MS = 15_000;
 const MAX_DATE_MS = 8_640_000_000_000_000;

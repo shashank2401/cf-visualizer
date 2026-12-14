@@ -1,4 +1,9 @@
-import { settings } from "./workspace.ts";
+import {
+  ExclusionBudgetError,
+  feedbackProfileSchema,
+  practiceExclusions,
+  settings,
+} from "./workspace.ts";
 import { createHash } from "node:crypto";
 import { BoundedCache } from "./cache.ts";
 type Phase =
@@ -47,7 +52,7 @@ import {
   type Sub,
   type Problem,
 } from "./cf.ts";
-import { analyze, forensic, modes, recommend } from "./analytics.ts";
+import { analyze, forensic, modes, recommendV2 } from "./analytics.ts";
 import { enqueueResult } from "./sync.ts";
 const params = z.object({ h: handle });
 const zoneSchema = z
@@ -442,25 +447,24 @@ export async function app(
       if (s.state !== "complete")
         return reply.code(409).send({ error: "Wait for complete history." });
       const catalog = await cachedCatalog();
-      return {
-        catalog: catalog.length,
-        items: recommend(await history(h), catalog, s.info?.rating, mode),
-      };
+      return recommendV2(await history(h), catalog, s.info?.rating, mode);
     },
   );
   api.post(
     "/api/:h/practice",
     {
-      bodyLimit: 16384,
+      bodyLimit: 65536,
       config: { rateLimit: { max: 24, timeWindow: "1 minute" } },
     },
     async (req, reply) => {
       const { h } = params.parse(req.params);
-      const { options, exposure, feedback } = z
+      const { options, exposure, feedback, feedbackProfile, exclusions } = z
         .object({
           options: settings,
-          exposure: z.array(z.string().max(24)).max(200),
-          feedback: z.number().min(-1).max(1),
+          exposure: z.array(z.string().max(24)).max(200).optional(),
+          feedback: z.number().finite().min(-1).max(1).optional(),
+          feedbackProfile: feedbackProfileSchema.optional(),
+          exclusions: practiceExclusions.optional(),
         })
         .strict()
         .parse(req.body);
@@ -468,19 +472,27 @@ export async function app(
       if (s.state !== "complete")
         return reply.code(409).send({ error: "Wait for complete history." });
       const catalog = await cachedCatalog();
-      return {
-        catalog: catalog.length,
-        items: recommend(
+      try {
+        return recommendV2(
           await history(h),
           catalog,
           s.info?.rating,
           options.mode,
           undefined,
-          options,
-          exposure,
-          feedback,
-        ),
-      };
+          {
+            options,
+            exposure,
+            feedback,
+            feedbackProfile,
+            exclusions,
+          },
+        );
+      } catch (e) {
+        if (e instanceof ExclusionBudgetError) {
+          throw new UserError(e.statusCode, e.message);
+        }
+        throw e;
+      }
     },
   );
   api.get("/api/:h/acceptances", async (req) => {

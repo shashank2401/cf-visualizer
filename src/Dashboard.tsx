@@ -336,7 +336,7 @@ export default function Dashboard({
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                 <div className="hidden md:block">
                   <HandleSwitcher currentHandle={h} />
                 </div>
@@ -345,7 +345,7 @@ export default function Dashboard({
                 {status && (
                   <div
                     role="status"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-muted"
+                    className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-muted"
                   >
                     <span
                       className={cn(
@@ -359,7 +359,7 @@ export default function Dashboard({
                               : "bg-positive",
                       )}
                     />
-                    <span className="font-mono whitespace-nowrap">
+                    <span className="truncate font-mono whitespace-nowrap">
                       {busy
                         ? `${status.progress && !status.updated ? "Partial · " : ""}${status.nextRetryAt ? "retry scheduled" : status.state}${status.progress ? " · " + num(status.progress) : ""}`
                         : status.state === "failed"

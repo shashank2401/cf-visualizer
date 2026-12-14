@@ -19,6 +19,33 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
+## Training V2 · Milestones 2 & 3
+
+- Implemented on `training-v2` on top of Milestone 1 (`b636f66`) following
+  [TRAINING_V2_REVIEW.md](TRAINING_V2_REVIEW.md):
+  - **Milestone 2 (`118999f`):** Versioned skill assessment (`server/assessment.ts`)
+    wired into `server/analytics.ts` with V1 `skills[].score` preserved unchanged;
+    updated `src/views/Skills.tsx` and `src/views/Overview.tsx` with descriptive
+    heuristics, target-band bottlenecks, stale re-assessment, and unseen core gaps.
+  - **Milestone 3:** Recommendation engine V2 (`server/recommend.ts`), `problem.type`
+    ingestion and canonical key helpers (`server/cf.ts`), pure V1-compatible
+    `buildPracticeSignals(doc)` with fail-closed 48 KB private exclusion checks
+    (`server/workspace.ts`, `server/api.ts`), structured empty/partial diagnostics
+    and per-item spoiler reveal (`src/Training.tsx`), plus a 375px header status
+    pill truncation fix (`src/Dashboard.tsx`).
+- **Verification:** Local Node 24.24.0, pnpm 11.25.0, PostgreSQL 16 and Chromium
+  passed `pnpm migrate`, `pnpm lint`, `pnpm typecheck`, `pnpm build`, 71/71 Vitest
+  tests (including `tests/assessment.test.ts` and `tests/recommend.test.ts`), 9/9
+  Playwright workflows, `pnpm audit` (0 vulnerabilities), and `git diff --check`.
+  No persisted workspace schema changes; Milestone 1 sync reliability guarantees
+  and all protected branches (`main`, `v2-development`, `training-v2-design`) remain untouched.
+- **Next steps (when requested separately):**
+  1. Milestone 4: Explore vs. My Training navigation restructuring and explicit
+     confirmed training identity.
+  2. Milestone 5: Expanded practice outcomes (`attempted_stuck`, hints, editorial
+     confirmation), adaptive spaced repetition, recurring mistake analytics, and
+     dual-reader V2 workspace persistence.
+
 ## Training V2 · Milestone 1
 
 - [Review](TRAINING_V2_REVIEW.md) supersedes conflicting [proposal](TRAINING_V2_SPEC.md)
@@ -32,9 +59,6 @@ The release documentation follows that test checkpoint. Inspect the current sour
   passed on PostgreSQL 16, including a populated upgrade, 53 Vitest tests,
   eight browser workflows, lint, types, build and audit. Codeforces was mocked.
   Production sleep and capacity remain untested.
-- Next, check push CI against the branch tip. No merge or deployment authorized.
-  When requested separately, implement M2 using fixed fixtures and preserve
-  the V1 score. Recommendations, identity separation and revision remain pending.
 
 ## Earlier release evidence
 

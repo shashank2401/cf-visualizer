@@ -24,13 +24,16 @@ import { useData } from "./data";
 import { Clock, Identity, privateRequest } from "./Account";
 import { calendar, shift } from "./calendar";
 import {
-  computeFeedback,
+  buildPracticeSignals,
   workspace,
   type Options,
   type Workspace,
 } from "../server/workspace";
 import type { Problem } from "../server/cf";
-import type { recommend } from "../server/analytics";
+import type {
+  RecommendationItemV2,
+  RecommendResultV2,
+} from "../server/recommend";
 import { cn } from "./lib/utils";
 import { ProblemLink, RatingPill } from "./components/ProblemLink";
 import { Badge } from "./components/ui/badge";
@@ -57,7 +60,14 @@ type Plan = Workspace["sessions"][number];
 type Note = Workspace["notes"][string];
 type Snapshot = { version: number; document: Workspace };
 type Evidence = Record<string, [number, number]>;
-type Result = { items: ReturnType<typeof recommend>; catalog: number };
+type Result = {
+  catalog: number;
+  items: RecommendationItemV2[];
+  target?: number;
+  effectiveRating?: number | null;
+  fallbackApplied?: RecommendResultV2["fallbackApplied"];
+  diagnostics?: RecommendResultV2["diagnostics"];
+};
 
 const id = (p: Problem) => p.contestId + "/" + p.index;
 const empty = (): Workspace => ({ notes: {}, sessions: [] });
@@ -74,12 +84,12 @@ const defaults: Options = {
 };
 
 const descriptions = [
-  "Mix familiar difficulty with a harder finish.",
-  "Focus on topics below the reference with enough evidence.",
-  "Raise the reference difficulty by 200.",
-  "Shorter implementation drills around 200 below baseline.",
-  "Return to unsolved attempts.",
-  "Revisit unresolved official contest attempts.",
+  "Mix familiar difficulty with targeted growth areas and a harder finish.",
+  "Target priority and relative topic gaps with topic-calibrated difficulty, falling back to diagnostic sets when none exist.",
+  "Raise the reference difficulty by 200, favoring established topics first.",
+  "Shorter fluency drills around 200 below baseline, excluding heavy problem types.",
+  "Return to unresolved attempts with incubation-aware prioritization.",
+  "Revisit unresolved official contest attempts (with labeled virtual fallback).",
 ];
 
 function noteFor(p: Problem): Note {
@@ -787,6 +797,9 @@ function Generator({
   const [result, show] = useState<Result>();
   const [message, tell] = useState("");
   const [reveal, toggle] = useState(false);
+  const [revealedItems, setRevealedItems] = useState<Record<string, boolean>>(
+    {},
+  );
   const [loading, setLoading] = useState(false);
 
   function change(fields: Partial<Options>) {
@@ -795,21 +808,24 @@ function Generator({
     tell("");
   }
 
-  async function generate() {
+  async function generate(overrideOptions?: Options) {
+    const activeOptions = overrideOptions ?? options;
     setLoading(true);
     tell("");
     show(undefined);
     toggle(false);
-    const items = doc.sessions.flatMap((s) => s.items).slice(0, 200);
-    const feedback = computeFeedback(doc);
+    setRevealedItems({});
     try {
+      const { exclusions, feedbackProfile, legacyFeedback } =
+        buildPracticeSignals(doc);
       const res = await fetch("/api/" + h + "/practice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          options,
-          feedback,
-          exposure: items.map((i) => id(i.p)),
+          options: activeOptions,
+          feedback: legacyFeedback,
+          feedbackProfile,
+          exclusions,
         }),
       });
       const data = await res.json();
@@ -820,6 +836,12 @@ function Generator({
     } finally {
       setLoading(false);
     }
+  }
+
+  function applyRecovery(patch: Partial<Options>) {
+    const next = { ...options, ...patch };
+    configure(next);
+    void generate(next);
   }
 
   function plan() {
@@ -835,6 +857,8 @@ function Generator({
     void save({ ...doc, settings: options, sessions: [s, ...doc.sessions] });
     show(undefined);
   }
+
+  const diag = result?.diagnostics;
 
   return (
     <div className="space-y-4">
@@ -852,9 +876,16 @@ function Generator({
         </CardHeader>
 
         <CardContent className="space-y-4">
-          <fieldset disabled={loading} className="min-w-0 border-0 p-0 m-0 space-y-4">
+          <fieldset
+            disabled={loading}
+            className="min-w-0 border-0 p-0 m-0 space-y-4"
+          >
             {/* Mode Selector */}
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Practice mode">
+            <div
+              className="flex flex-wrap gap-1.5"
+              role="group"
+              aria-label="Practice mode"
+            >
               {modes.map((m) => {
                 const active = options.mode === m;
                 return (
@@ -952,9 +983,10 @@ function Generator({
           </fieldset>
 
           <p className="text-[11px] text-muted">
-            Auto uses public rating, recent solves, and your prior session
-            feedback. Budget allows one slot per 20 minutes (10 for Speed),
-            minimum one slot.
+            Auto uses public rating, V2 skill assessment, and prior session
+            feedback (never stacking global and topic shifts). Budget allows one
+            slot per 20 minutes (10 for Speed). Explicit filters are never
+            relaxed silently.
           </p>
 
           {message && <ErrorState message={message} />}
@@ -1002,77 +1034,183 @@ function Generator({
               </div>
             )}
 
-            {result.items.length < options.count && (
+            {result.fallbackApplied && (
+              <div className="rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-fg">
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-accent">
+                  Tier {result.fallbackApplied.tier} ·{" "}
+                  {result.fallbackApplied.label}
+                </span>
+                <span className="mx-1.5 text-muted">—</span>
+                <span>{result.fallbackApplied.reason}</span>
+              </div>
+            )}
+
+            {result.items.length > 0 && result.items.length < options.count && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
                 <span>
-                  Found {result.items.length} of {options.count} within your
-                  filters and time budget. Widen the range, allow prior attempts
-                  or increase minutes.
+                  {diag?.explanation ||
+                    `Found ${result.items.length} of ${options.count} within your filters and time budget.`}
                 </span>
-                <Button size="xs" onClick={() => change(defaults)}>
-                  Reset filters
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {diag?.suggestedActions.map((act) => (
+                    <Button
+                      key={act.label}
+                      size="xs"
+                      onClick={() => applyRecovery(act.patch)}
+                    >
+                      {act.label}
+                    </Button>
+                  ))}
+                  <Button size="xs" variant="ghost" onClick={() => change(defaults)}>
+                    Reset filters
+                  </Button>
+                </div>
               </div>
             )}
 
             {!result.items.length ? (
-              <EmptyState
-                title="No matching problems found"
-                description="Try widening your difficulty range, switching mode, or unchecking Fresh only."
-              />
+              <div className="space-y-3">
+                <EmptyState
+                  title="No matching problems found"
+                  description={
+                    diag?.explanation ||
+                    "Try widening your difficulty range, switching mode, or unchecking Fresh only."
+                  }
+                  action={
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {diag?.suggestedActions.map((act) => (
+                        <Button
+                          key={act.label}
+                          size="sm"
+                          variant="primary"
+                          onClick={() => applyRecovery(act.patch)}
+                        >
+                          {act.label}
+                        </Button>
+                      ))}
+                      <Button
+                        size="sm"
+                        variant="default"
+                        onClick={() => change(defaults)}
+                      >
+                        Reset filters
+                      </Button>
+                    </div>
+                  }
+                />
+                {diag && (
+                  <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-md border border-border bg-surface/40 px-3 py-2 font-mono text-[11px] text-muted">
+                    <span>Pool {diag.poolSize}</span>
+                    <span>·</span>
+                    <span>Unsolved {diag.afterCompletionExclusion}</span>
+                    <span>·</span>
+                    <span>Topic {diag.afterTopicFilter}</span>
+                    <span>·</span>
+                    <span>Range {diag.afterRangeFilter}</span>
+                    <span>·</span>
+                    <span>Mode {diag.afterModeEligibility}</span>
+                    <span>·</span>
+                    <span>Time slots {diag.timeBudgetSlots}</span>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
-                {result.items.map(({ p, role, summary, why }) => {
-                  const isSaved = !!doc.notes[id(p)];
+                {result.items.map((item, idx) => {
+                  const { p, role } = item;
+                  const pid = id(p);
+                  const isSaved = !!doc.notes[pid];
+                  const itemRevealed = reveal || !!revealedItems[pid];
+                  const displaySummary = item.publicSummary ?? item.summary;
+                  const displayTags = item.spoiler?.tags ?? p.tags;
+                  const displayWhy = item.spoiler?.rationale ?? item.why;
+                  const showTierBadge =
+                    Boolean(item.tierLabel) && item.tierLabel !== role;
                   return (
                     <div
-                      key={id(p)}
+                      key={pid}
                       className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-3"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant="accent" className="font-mono text-[10px]">
+                          <Badge
+                            variant="accent"
+                            className="font-mono text-[10px]"
+                          >
                             {role}
                           </Badge>
                           <RatingPill rating={p.rating} />
+                          {showTierBadge && (
+                            <Badge
+                              variant="outline"
+                              className="font-mono text-[10px]"
+                            >
+                              {item.tierLabel}
+                            </Badge>
+                          )}
                         </div>
                         <div className="text-sm">
                           <ProblemLink p={p} showExternal />
                         </div>
-                        <p className="text-xs text-muted">{summary}</p>
-                        {reveal && (
+                        <p className="text-xs text-muted">{displaySummary}</p>
+                        {itemRevealed && (
                           <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted">
                             <span className="font-mono text-[11px] text-fg-secondary">
-                              {p.tags.join(", ")}
+                              {displayTags.join(", ")}
                             </span>
                             <span>·</span>
-                            <span>{why}</span>
+                            <span>{displayWhy}</span>
                           </div>
                         )}
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant={isSaved ? "secondary" : "default"}
-                        disabled={isSaved}
-                        onClick={() =>
-                          void save({
-                            ...doc,
-                            notes: { ...doc.notes, [id(p)]: noteFor(p) },
-                          })
-                        }
-                      >
-                        {isSaved ? (
-                          <>
-                            <BookmarkCheck className="h-3.5 w-3.5 text-positive" />
-                            Saved
-                          </>
-                        ) : (
-                          <>
-                            <BookmarkPlus className="h-3.5 w-3.5" />+ Save
-                          </>
+                      <div className="flex items-center gap-1.5">
+                        {!reveal && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            aria-label={
+                              itemRevealed
+                                ? `Hide tags for problem ${idx + 1}`
+                                : `Reveal tags for problem ${idx + 1}`
+                            }
+                            onClick={() =>
+                              setRevealedItems((prev) => ({
+                                ...prev,
+                                [pid]: !prev[pid],
+                              }))
+                            }
+                          >
+                            {itemRevealed ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
                         )}
-                      </Button>
+                        <Button
+                          size="sm"
+                          variant={isSaved ? "secondary" : "default"}
+                          disabled={isSaved}
+                          onClick={() =>
+                            void save({
+                              ...doc,
+                              notes: { ...doc.notes, [pid]: noteFor(p) },
+                            })
+                          }
+                        >
+                          {isSaved ? (
+                            <>
+                              <BookmarkCheck className="h-3.5 w-3.5 text-positive" />
+                              Saved
+                            </>
+                          ) : (
+                            <>
+                              <BookmarkPlus className="h-3.5 w-3.5" />+ Save
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
                   );
                 })}

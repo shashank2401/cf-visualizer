@@ -280,8 +280,24 @@ export function analyze(
     assessment,
   };
 }
-import { modes } from "../src/modes.ts";
-export { modes };
+import {
+  modes,
+  recommendV2,
+  type PracticeMode,
+  type RecommendationDiagnostics,
+  type RecommendationItemV2,
+  type RecommendInputsV2,
+  type RecommendResultV2,
+} from "./recommend.ts";
+export {
+  modes,
+  recommendV2,
+  type PracticeMode,
+  type RecommendationDiagnostics,
+  type RecommendationItemV2,
+  type RecommendInputsV2,
+  type RecommendResultV2,
+};
 export function recommend(
   rows: Sub[],
   catalog: Problem[],
@@ -292,189 +308,11 @@ export function recommend(
   exposure: string[] = [],
   feedback = 0,
 ) {
-  const a = analyze(rows, rating, now);
-  const attempts = group(
-    [...new Map(rows.map((s) => [s.id, s])).values()].sort(
-      (a, b) => a.creationTimeSeconds - b.creationTimeSeconds || a.id - b.id,
-    ),
-  );
-  const recentProblems = [...attempts.values()].filter(
-    (v) =>
-      v[0].creationTimeSeconds >= now - 90 * 86400 &&
-      v[0].problem.rating &&
-      v.some((x) => x.verdict && x.verdict !== "TESTING"),
-  );
-  const levels = recentProblems
-    .filter((list) => list.some((x) => x.verdict === "OK"))
-    .map((v) => v[0].problem.rating!)
-    .sort((a, b) => a - b);
-  const demonstrated =
-    levels.length >= 5 ? levels[Math.floor(levels.length * 0.65)] : a.base;
-  const reference =
-    rating == null ? demonstrated : rating * 0.7 + demonstrated * 0.3;
-  const drift =
-    recentProblems.length >= 10 && levels.length / recentProblems.length < 0.45
-      ? -100
-      : 0;
-  const goal = options?.target
-    ? Math.max(-100, Math.min(100, (options.target - reference) * 0.25))
-    : 0;
-  const customRange = Boolean(
-    options && (options.min > 0 || options.max < 5000),
-  );
-  const rawTarget = Math.max(
-    800,
-    Math.round((reference + goal + drift + feedback * 120) / 100) * 100 +
-      (mode === "Speed" ? -200 : mode === "Progression" ? 200 : 0),
-  );
-  const target = customRange
-    ? Math.max(Math.max(800, options!.min), Math.min(options!.max, rawTarget))
-    : rawTarget;
-  const seen = new Set(exposure);
-  const stats = new Map(a.skills.map((s) => [s.tag, s.score]));
-
-  const pool = new Map(
-    [...rows.map((s) => s.problem), ...catalog].map((p) => [key(p), p]),
-  );
-  const candidates = [];
-  for (const [id, p] of pool) {
-    if (
-      !p.contestId ||
-      p.contestId < 1 ||
-      !/^[A-Za-z0-9]{1,10}$/.test(p.index) ||
-      p.contestId >= 100000 ||
-      p.tags.includes("*special")
-    )
-      continue;
-    const history = attempts.get(id) ?? [];
-    if (
-      history.some((s) => !s.verdict || ["OK", "TESTING"].includes(s.verdict))
-    )
-      continue;
-    if (
-      options &&
-      ((options.fresh && history.length) ||
-        (options.topic && !p.tags.includes(options.topic)) ||
-        (p.rating && (p.rating < options.min || p.rating > options.max)) ||
-        (!p.rating && (options.min || options.max < 5000)))
-    )
-      continue;
-    const official = history.some(
-      (s) => s.author.participantType === "CONTESTANT",
-    );
-    if (
-      (mode === "Upsolve" && !official) ||
-      (mode === "Retry" && !history.length)
-    )
-      continue;
-    const sortedTags = [...p.tags].sort(
-      (x, y) => (stats.get(x) ?? 0) - (stats.get(y) ?? 0),
-    );
-    const tag = options?.topic ? options.topic : (sortedTags[0] ?? "mixed");
-    const diversityTag = options?.topic
-      ? (sortedTags.find((t) => t !== options.topic) ?? "")
-      : tag;
-    const adjustment = stats.get(tag);
-    if (mode === "Weak topics" && (adjustment ?? 0) > -3) continue;
-    if (mode === "Speed" && !p.tags.includes("implementation")) continue;
-    const distance = p.rating ? Math.abs(p.rating - target) : 600;
-    if (
-      !customRange &&
-      distance > 400 &&
-      mode !== "Retry" &&
-      mode !== "Upsolve"
-    )
-      continue;
-    const recent = history.some((s) => s.creationTimeSeconds > now - 7 * 86400);
-    const score =
-      -(seen.has(p.contestId + "/" + p.index) ? 65 : 0) -
-      (adjustment ?? 0) +
-      (history.length ? 8 : 0) -
-      (recent ? 15 : 0);
-    const why = [
-      p.rating ? "Target " + target : "Unrated",
-      tag +
-        (adjustment == null ? " · limited evidence" : " · index " + adjustment),
-      history.length
-        ? history.length +
-          " previous attempts" +
-          (official ? " including official" : "")
-        : "New problem",
-    ];
-    candidates.push({
-      p,
-      tag: diversityTag,
-      score,
-      detail: why.slice(1).join(" / "),
-      distance,
-      history: history.length,
-    });
-  }
-  const used = new Set<string>();
-  const count = options
-    ? Math.min(
-        options.count,
-        Math.max(1, Math.floor(options.minutes / (mode === "Speed" ? 10 : 20))),
-      )
-    : 8;
-  const result = [];
-  for (let i = 0; i < count && candidates.length; i++) {
-    const staged =
-      options && count >= 3 && ["Balanced", "Progression"].includes(mode);
-    const delta = !staged
-      ? 0
-      : count === 3
-        ? [-100, 0, 200][i]
-        : Math.round(-1 + (3 * i) / (count - 1)) * 100;
-    const role = !staged
-      ? mode
-      : delta < 0
-        ? "Warm-up"
-        : delta === 0
-          ? "Consolidate"
-          : delta === 100
-            ? "Stretch"
-            : "Challenge";
-    const uncappedAim = Math.max(800, target + delta);
-    const aim = customRange
-      ? Math.max(
-          Math.max(800, options!.min),
-          Math.min(options!.max, uncappedAim),
-        )
-      : uncappedAim;
-    let best = 0,
-      top = -Infinity;
-    for (const [j, c] of candidates.entries()) {
-      const value =
-        c.score -
-        (c.p.rating ? Math.abs(c.p.rating - aim) : 600) / 10 -
-        (c.tag && used.has(c.tag) ? 12 : 0);
-      if (
-        value > top ||
-        (value === top && key(c.p) < key(candidates[best].p))
-      ) {
-        best = j;
-        top = value;
-      }
-    }
-    const [choice] = candidates.splice(best, 1);
-    if (choice.tag) used.add(choice.tag);
-    result.push({
-      p: choice.p,
-      role,
-      aim,
-      score: top,
-      why: choice.detail,
-      summary:
-        "Target " +
-        aim +
-        " · " +
-        (choice.history
-          ? choice.history + " previous submissions"
-          : "New to this profile"),
-    });
-  }
-  return result;
+  return recommendV2(rows, catalog, rating, mode, now, {
+    options,
+    exposure,
+    feedback,
+  }).items;
 }
 export function forensic(rows: Sub[]) {
   const ordered = rows
