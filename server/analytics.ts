@@ -1,6 +1,12 @@
 import type { Options } from "./workspace.ts";
 import { calendar, shift } from "../src/calendar.ts";
 import { key, type Sub, type Problem } from "./cf.ts";
+import {
+  assessSkills,
+  type AssessmentV2,
+  type TopicAssessmentV2,
+} from "./assessment.ts";
+export { assessSkills, type AssessmentV2, type TopicAssessmentV2 };
 export const day = (seconds: number) =>
   new Date(seconds * 1000).toISOString().slice(0, 10);
 type Counts = Record<string, number>;
@@ -229,12 +235,15 @@ export function analyze(
       evidence.set(t, e);
     }
   }
+  const assessment = assessSkills(sorted, rating, now, filter);
+  const v2ByTag = new Map(assessment.topics.map((t) => [t.tag, t]));
   const skills = [...evidence]
     .map(([tag, e]) => ({
       tag,
       ...e,
       score:
         e.weight < 3 ? null : Math.round((100 * e.residual) / (e.weight + 8)),
+      v2: v2ByTag.get(tag) ?? null,
     }))
     .sort((a, b) => (a.score ?? Infinity) - (b.score ?? Infinity) || b.n - a.n);
   return {
@@ -268,6 +277,7 @@ export function analyze(
     streak: streak(activity, now, zone),
     solveStreak: streak(solving, now, zone),
     skills,
+    assessment,
   };
 }
 import { modes } from "../src/modes.ts";

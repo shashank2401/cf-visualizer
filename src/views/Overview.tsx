@@ -136,14 +136,21 @@ export function OverviewView({
   const months = Object.entries(a.monthly).sort().reverse();
   const date = calendar(a.zone);
   const end = until || date(Date.now() / 1000);
-  const weak = a.skills.find((t) => t.score != null && t.score <= -3);
+  const assessmentTopics = a.assessment?.topics ?? [];
+  const focusTopic =
+    assessmentTopics.find((t) => t.status === "priority_weakness") ??
+    assessmentTopics.find((t) => t.status === "relative_weakness") ??
+    assessmentTopics.find((t) => t.status === "stale");
   const latest = ratings.at(-1);
   const latestDelta = latest ? latest.newRating - latest.oldRating : null;
   const rankStyle = rankInfo(info?.rating, info?.rank);
   const acceptPct = a.total ? Math.round((100 * a.accepted) / a.total) : 0;
 
   const practiceHref =
-    "/u/" + h + "/practice" + (weak ? "?topic=" + encodeURIComponent(weak.tag) : "");
+    "/u/" +
+    h +
+    "/practice" +
+    (focusTopic ? "?topic=" + encodeURIComponent(focusTopic.tag) : "");
 
   return (
     <div className="space-y-5">
@@ -225,12 +232,20 @@ export function OverviewView({
                 Next practice
               </span>
               <span className="text-sm font-semibold text-fg">
-                {weak ? `Revisit ${weak.tag}` : "Build a balanced session"}
+                {focusTopic
+                  ? focusTopic.status === "stale"
+                    ? `Re-assess ${focusTopic.tag}`
+                    : `Focus on ${focusTopic.tag}`
+                  : "Build a balanced session"}
               </span>
             </div>
             <p className="mt-0.5 text-xs leading-relaxed text-muted">
-              {weak
-                ? `${weak.n - weak.wins} of ${weak.n} rated attempts unresolved · score ${weak.score} (below the difficulty reference).`
+              {focusTopic
+                ? focusTopic.targetZone.bottleneck
+                  ? `Target-band bottleneck (${focusTopic.targetZone.wins}/${focusTopic.targetZone.count} in ${focusTopic.targetZone.min}–${focusTopic.targetZone.max}) · descriptive level ~${Math.round(focusTopic.proficiency ?? a.base)}.`
+                  : focusTopic.status === "stale"
+                    ? `No recent rated attempts in 90d · short refresh drill recommended.`
+                    : `${focusTopic.n - focusTopic.wins} of ${focusTopic.n} rated attempts unresolved · descriptive level ~${Math.round(focusTopic.proficiency ?? a.base)} (${Math.round(focusTopic.relativeGap ?? 0)} vs baseline).`
                 : a.median
                   ? `Median new solve ${a.median}. Uses recent results and your time budget to calibrate difficulty.`
                   : "Limited rated evidence. Begin with a short exploratory set."}

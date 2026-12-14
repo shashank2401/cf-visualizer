@@ -2,11 +2,13 @@ import { useState } from "react";
 import {
   ArrowRight,
   ChevronDown,
+  Compass,
   HelpCircle,
   Search,
   Target,
 } from "lucide-react";
 import type { Overview } from "../../server/api";
+import type { TopicAssessmentV2, TopicStatusV2 } from "../../server/assessment";
 import { cn, navigate } from "../lib/utils";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -21,46 +23,98 @@ import { Input } from "../components/ui/input";
 import { EmptyState, MetricCard } from "../components/ui/state";
 
 type SkillRow = Overview["stats"]["skills"][number];
-type StatusFilter = "all" | "weak" | "near" | "strong" | "low";
+type StatusFilter = "all" | "focus" | "stale" | "strong" | "low";
+type SortOrder = "Priority" | "Proficiency" | "Exposure" | "Unresolved";
 
-function classify(t: SkillRow): {
-  key: Exclude<StatusFilter, "all">;
+function statusMeta(status: TopicStatusV2): {
+  filterKey: Exclude<StatusFilter, "all"> | "track";
   label: string;
   variant: "negative" | "warning" | "default" | "positive" | "outline";
 } {
-  if (t.score == null)
-    return { key: "low", label: "Low evidence", variant: "outline" };
-  if (t.score <= -3)
-    return { key: "weak", label: "Below reference", variant: "negative" };
-  if (t.score >= 3)
-    return { key: "strong", label: "Above reference", variant: "positive" };
-  return { key: "near", label: "Near reference", variant: "default" };
+  switch (status) {
+    case "priority_weakness":
+      return {
+        filterKey: "focus",
+        label: "Priority focus",
+        variant: "negative",
+      };
+    case "relative_weakness":
+      return {
+        filterKey: "focus",
+        label: "Relative lag",
+        variant: "warning",
+      };
+    case "stale":
+      return {
+        filterKey: "stale",
+        label: "Re-assess",
+        variant: "outline",
+      };
+    case "coverage_gap":
+      return {
+        filterKey: "low",
+        label: "Coverage gap",
+        variant: "outline",
+      };
+    case "low_evidence":
+    case "unseen":
+      return {
+        filterKey: "low",
+        label: "Low evidence",
+        variant: "outline",
+      };
+    case "strength":
+      return {
+        filterKey: "strong",
+        label: "Strength",
+        variant: "positive",
+      };
+    default:
+      return {
+        filterKey: "track",
+        label: "On track",
+        variant: "default",
+      };
+  }
 }
 
-function ResidualBar({ score }: { score: number | null }) {
-  if (score == null) {
+function GapBar({
+  proficiency,
+  relativeGap,
+  status,
+  supported,
+}: {
+  proficiency: number | null;
+  relativeGap: number | null;
+  status: TopicStatusV2;
+  supported: boolean;
+}) {
+  if (!supported || proficiency == null || relativeGap == null) {
     return (
       <div className="flex items-center gap-2">
-        <div className="h-1.5 w-24 rounded-full bg-surface" />
+        <div className="h-1.5 w-20 rounded-full bg-surface" />
         <span className="font-mono text-[11px] text-subtle">—</span>
       </div>
     );
   }
-  const clamped = Math.max(-25, Math.min(25, score));
-  const halfPct = (Math.abs(clamped) / 25) * 50;
+  const roundedGap = Math.round(relativeGap);
+  const clamped = Math.max(-250, Math.min(250, roundedGap));
+  const halfPct = (Math.abs(clamped) / 250) * 50;
   const positive = clamped >= 0;
   return (
     <div className="flex items-center gap-2">
-      <div className="relative h-1.5 w-24 overflow-hidden rounded-full bg-surface">
+      <div className="relative h-1.5 w-20 overflow-hidden rounded-full bg-surface">
         <span className="absolute left-1/2 top-0 h-full w-px bg-border-strong" />
         <span
           className={cn(
             "absolute top-0 h-full rounded-full",
-            score <= -3
+            status === "priority_weakness"
               ? "bg-negative"
-              : score >= 3
-                ? "bg-positive"
-                : "bg-subtle",
+              : status === "relative_weakness"
+                ? "bg-warning"
+                : status === "strength"
+                  ? "bg-positive"
+                  : "bg-subtle",
           )}
           style={
             positive
@@ -71,18 +125,30 @@ function ResidualBar({ score }: { score: number | null }) {
       </div>
       <span
         className={cn(
-          "w-14 shrink-0 whitespace-nowrap text-right font-mono text-xs font-medium tabular-nums",
-          score <= -3
+          "w-24 shrink-0 whitespace-nowrap text-right font-mono text-xs font-medium tabular-nums",
+          status === "priority_weakness"
             ? "text-negative"
-            : score >= 3
-              ? "text-positive"
-              : "text-fg-secondary",
+            : status === "relative_weakness"
+              ? "text-warning"
+              : status === "strength"
+                ? "text-positive"
+                : "text-fg-secondary",
         )}
       >
-        {score > 0 ? `+${score}` : score} pts
+        ~{Math.round(proficiency)}{" "}
+        <span className="text-[10px] opacity-80">
+          ({roundedGap > 0 ? `+${roundedGap}` : roundedGap})
+        </span>
       </span>
     </div>
   );
+}
+
+function formatAge(days: number | null) {
+  if (days == null) return "Never";
+  if (days < 1) return "Today";
+  if (days < 30) return `${Math.round(days)}d ago`;
+  return `${Math.round(days / 30)}mo ago`;
 }
 
 export function SkillsView({
@@ -93,104 +159,206 @@ export function SkillsView({
   h: string;
 }) {
   const [search, setSearch] = useState("");
-  const [order, setOrder] = useState<"Index" | "Exposure" | "Unresolved">(
-    "Index",
-  );
+  const [order, setOrder] = useState<SortOrder>("Priority");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showModel, setShowModel] = useState(false);
 
-  const weakCount = a.skills.filter((s) => s.score != null && s.score <= -3).length;
-  const strongCount = a.skills.filter((s) => s.score != null && s.score >= 3).length;
-  const lowCount = a.skills.filter((s) => s.score == null).length;
-  const ratedTopics = a.skills.length - lowCount;
+  const assessment = a.assessment;
+  const v1ByTag = new Map<string, SkillRow>(a.skills.map((s) => [s.tag, s]));
+  const topics: TopicAssessmentV2[] = assessment?.topics ?? [];
+  const coverageGaps: TopicAssessmentV2[] = assessment?.coverageGaps ?? [];
+  const unseenGaps = coverageGaps.filter((g) => g.n === 0);
 
-  const list = a.skills
-    .filter((s) => {
-      if (search && !s.tag.includes(search.trim().toLowerCase())) return false;
-      if (statusFilter !== "all" && classify(s).key !== statusFilter)
-        return false;
-      return true;
+  const priorityCount = topics.filter(
+    (t) => t.status === "priority_weakness",
+  ).length;
+  const relativeCount = topics.filter(
+    (t) => t.status === "relative_weakness",
+  ).length;
+  const focusCount = priorityCount + relativeCount;
+  const staleCount = topics.filter((t) => t.status === "stale").length;
+  const strongCount = topics.filter((t) => t.status === "strength").length;
+  const lowCount = topics.filter(
+    (t) => t.confidence === "low" || t.confidence === "unseen",
+  ).length;
+  const supportedCount = topics.length - lowCount;
+
+  const list = topics
+    .filter((t) => {
+      if (search && !t.tag.includes(search.trim().toLowerCase())) return false;
+      if (statusFilter === "all") return true;
+      const meta = statusMeta(t.status);
+      if (statusFilter === "low") {
+        return t.confidence === "low" || meta.filterKey === "low";
+      }
+      return meta.filterKey === statusFilter;
     })
     .slice();
 
-  if (order === "Exposure") list.sort((x, y) => y.n - x.n);
-  if (order === "Unresolved")
-    list.sort((x, y) => y.n - y.wins - (x.n - x.wins) || y.n - x.n);
+  if (order === "Proficiency") {
+    list.sort(
+      (x, y) =>
+        (x.proficiency ?? Infinity) - (y.proficiency ?? Infinity) ||
+        x.tag.localeCompare(y.tag),
+    );
+  } else if (order === "Exposure") {
+    list.sort((x, y) => y.n - x.n || x.tag.localeCompare(y.tag));
+  } else if (order === "Unresolved") {
+    list.sort(
+      (x, y) =>
+        y.n - y.wins - (x.n - x.wins) || y.n - x.n || x.tag.localeCompare(y.tag),
+    );
+  }
 
-  const topWeak = a.skills.find((s) => s.score != null && s.score <= -3);
+  const topAction =
+    topics.find((t) => t.status === "priority_weakness") ??
+    topics.find((t) => t.status === "relative_weakness") ??
+    topics.find((t) => t.status === "stale") ??
+    coverageGaps[0];
 
   function toggleRow(tag: string) {
     setExpanded((prev) => ({ ...prev, [tag]: !prev[tag] }));
   }
+
+  const anchorB = assessment?.anchorB ?? a.base;
+  const userProf = assessment?.userProficiency ?? null;
 
   return (
     <div className="space-y-4">
       {/* Summary Metric Strip */}
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-4">
         <MetricCard
-          label="Difficulty baseline"
-          value={a.base}
-          subtext="Reference curve anchor"
-        />
-        <MetricCard
-          label="Below reference"
-          value={weakCount}
-          valueClassName={weakCount > 0 ? "text-negative" : "text-fg"}
+          label="Difficulty anchor"
+          value={anchorB}
           subtext={
-            weakCount > 0
-              ? "Index ≤ −3 · practice targets"
-              : "No weak topics in window"
+            userProf != null
+              ? `Personal baseline ~${Math.round(userProf)} (${assessment?.ratingLabel === "current_profile_rating" ? "current rating" : "unrated"})`
+              : "Anchor fallback · no rated evidence"
           }
         />
         <MetricCard
-          label="Above reference"
-          value={strongCount}
-          valueClassName={strongCount > 0 ? "text-positive" : "text-fg"}
-          subtext={`Index ≥ +3 · ${ratedTopics} topics with evidence`}
+          label="Focus topics"
+          value={focusCount}
+          valueClassName={
+            priorityCount > 0
+              ? "text-negative"
+              : relativeCount > 0
+                ? "text-warning"
+                : "text-fg"
+          }
+          subtext={
+            focusCount > 0
+              ? `${priorityCount} priority · ${relativeCount} relative`
+              : "No confirmed lags in window"
+          }
         />
         <MetricCard
-          label="Low-evidence topics"
-          value={lowCount}
+          label="Strengths"
+          value={strongCount}
+          valueClassName={strongCount > 0 ? "text-positive" : "text-fg"}
+          subtext={`${supportedCount} topics with evidence`}
+        />
+        <MetricCard
+          label="Low evidence & stale"
+          value={lowCount + staleCount}
           valueClassName="text-muted"
-          subtext="< 3 weighted observations"
+          subtext={`${coverageGaps.length} core gaps · ${staleCount} stale`}
         />
       </div>
 
       {/* Actionable Practice Recommendation */}
-      {topWeak && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border border-l-2 border-l-negative bg-card px-4 py-3">
+      {topAction && (
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border border-l-2 bg-card px-4 py-3",
+            topAction.status === "priority_weakness"
+              ? "border-l-negative"
+              : topAction.status === "relative_weakness"
+                ? "border-l-warning"
+                : "border-l-accent",
+          )}
+        >
           <div className="flex items-start gap-2.5 min-w-0">
-            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-negative-soft text-negative">
-              <Target className="h-3.5 w-3.5" />
+            <div
+              className={cn(
+                "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
+                topAction.status === "priority_weakness"
+                  ? "bg-negative-soft text-negative"
+                  : topAction.status === "relative_weakness"
+                    ? "bg-warning-soft text-warning"
+                    : "bg-accent-soft text-accent",
+              )}
+            >
+              {topAction.status === "coverage_gap" ? (
+                <Compass className="h-3.5 w-3.5" />
+              ) : (
+                <Target className="h-3.5 w-3.5" />
+              )}
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-negative">
-                  Highest-leverage topic
+                <span
+                  className={cn(
+                    "font-mono text-[10px] font-semibold uppercase tracking-wider",
+                    topAction.status === "priority_weakness"
+                      ? "text-negative"
+                      : topAction.status === "relative_weakness"
+                        ? "text-warning"
+                        : "text-accent",
+                  )}
+                >
+                  {topAction.status === "priority_weakness"
+                    ? "Highest-leverage topic"
+                    : topAction.status === "relative_weakness"
+                      ? "Relative growth area"
+                      : topAction.status === "stale"
+                        ? "Needs fresh re-assessment"
+                        : "Diagnostic opportunity"}
                 </span>
-                <span className="font-semibold text-fg">{topWeak.tag}</span>
-                <Badge variant="negative" className="font-mono">
-                  {topWeak.score} pts
-                </Badge>
+                <span className="font-semibold text-fg">{topAction.tag}</span>
+                {topAction.proficiency != null &&
+                  topAction.relativeGap != null &&
+                  topAction.confidence !== "low" &&
+                  topAction.confidence !== "unseen" && (
+                    <Badge
+                      variant={statusMeta(topAction.status).variant}
+                      className="font-mono"
+                    >
+                      ~{Math.round(topAction.proficiency)} (
+                      {Math.round(topAction.relativeGap) > 0
+                        ? `+${Math.round(topAction.relativeGap)}`
+                        : Math.round(topAction.relativeGap)}
+                      )
+                    </Badge>
+                  )}
               </div>
               <p className="mt-0.5 text-xs text-muted">
-                {topWeak.n - topWeak.wins} of {topWeak.n} rated attempts
-                unresolved · {topWeak.weight.toFixed(1)} weighted observations.
+                {topAction.targetZone.bottleneck
+                  ? `Target-band bottleneck (${topAction.targetZone.wins}/${topAction.targetZone.count} solved in ${topAction.targetZone.min}–${topAction.targetZone.max}) · ${topAction.evidenceMass.toFixed(1)} evidence mass.`
+                  : topAction.status === "stale"
+                    ? `Last attempted ${formatAge(topAction.lastAttemptDays)} · run a short drill to refresh current evidence.`
+                    : topAction.status === "coverage_gap"
+                      ? `Core topic for this difficulty tier with ${topAction.n === 0 ? "no public attempts yet" : `only ${topAction.n} rated attempt${topAction.n === 1 ? "" : "s"}`} (not a proven weakness).`
+                      : `${topAction.n - topAction.wins} of ${topAction.n} rated attempts unresolved · ${topAction.evidenceMass.toFixed(1)} evidence mass.`}
               </p>
             </div>
           </div>
           <Button size="sm" variant="primary" asChild>
             <a
-              href={`/u/${h}/practice?topic=${encodeURIComponent(topWeak.tag)}`}
+              href={`/u/${h}/practice?topic=${encodeURIComponent(topAction.tag)}`}
               onClick={(e) => {
                 e.preventDefault();
                 navigate(
-                  `/u/${h}/practice?topic=${encodeURIComponent(topWeak.tag)}`,
+                  `/u/${h}/practice?topic=${encodeURIComponent(topAction.tag)}`,
                 );
               }}
             >
-              Practice {topWeak.tag}
+              {topAction.status === "coverage_gap"
+                ? `Diagnose ${topAction.tag}`
+                : topAction.status === "stale"
+                  ? `Re-assess ${topAction.tag}`
+                  : `Practice ${topAction.tag}`}
               <ArrowRight className="h-3.5 w-3.5" />
             </a>
           </Button>
@@ -201,11 +369,14 @@ export function SkillsView({
       <Card>
         <CardHeader className="flex-wrap">
           <div>
-            <CardTitle>Difficulty-adjusted skill evidence</CardTitle>
+            <CardTitle>Difficulty-adjusted skill assessment</CardTitle>
             <CardDescription>
-              Compares solve outcomes against an expected rating curve anchored
-              at {a.base}. Topics with fewer than 3 weighted observations stay
-              marked as low evidence.
+              Descriptive difficulty-scale estimates anchored at {anchorB}
+              {userProf != null
+                ? ` and centered on your observed baseline (~${Math.round(userProf)}).`
+                : "."}{" "}
+              Topics with low evidence mass or stale history are separated from
+              confirmed weaknesses.
             </CardDescription>
           </div>
           <Button
@@ -220,14 +391,29 @@ export function SkillsView({
         </CardHeader>
 
         {showModel && (
-          <div className="border-b border-border bg-surface/60 px-4 py-3 text-xs leading-relaxed text-muted">
-            A first-try solve earns <span className="font-mono text-fg">1.0</span>,
-            a later solve <span className="font-mono text-fg">0.8</span>. We
-            subtract a difficulty-adjusted expected rate, split each observation
-            across problem tags, discount attempts older than 90 days (0.65×),
-            and apply shrinkage with 8 neutral observations. Results reflect
-            public attempts and unknown editorial use — scores are index points,
-            not probabilities.
+          <div className="space-y-1.5 border-b border-border bg-surface/60 px-4 py-3 text-xs leading-relaxed text-muted">
+            <p>
+              Each rated judged problem receives a graded outcome (first-try AC{" "}
+              <span className="font-mono text-fg">1.0</span>, 2 tries{" "}
+              <span className="font-mono text-fg">0.85</span>, 3–4 tries{" "}
+              <span className="font-mono text-fg">0.72</span>, 5+ tries{" "}
+              <span className="font-mono text-fg">0.60</span>, timed miss
+              upsolved in practice{" "}
+              <span className="font-mono text-fg">0.55</span>, unresolved{" "}
+              <span className="font-mono text-fg">0.0</span>), split equally
+              across unique tags with neutral context weights and a 120-day
+              recency decay (floor 0.20). A regularized 400-scale logistic fit
+              (4 pseudo-observations) estimates descriptive difficulty levels
+              and flags target-band bottlenecks in [{anchorB - 200},{" "}
+              {anchorB + 300}].
+            </p>
+            <p>
+              These values are descriptive heuristics—not verified Codeforces
+              ratings, calibrated solve probabilities, or statistical
+              confidence intervals. The legacy V1 residual index (shrinkage with
+              8 neutral observations) remains preserved in each topic&apos;s
+              details.
+            </p>
           </div>
         )}
 
@@ -253,9 +439,10 @@ export function SkillsView({
               >
                 {(
                   [
-                    ["all", `All (${a.skills.length})`],
-                    ["weak", `Below (${weakCount})`],
-                    ["strong", `Above (${strongCount})`],
+                    ["all", `All (${topics.length})`],
+                    ["focus", `Focus (${focusCount})`],
+                    ["stale", `Stale (${staleCount})`],
+                    ["strong", `Strengths (${strongCount})`],
                     ["low", `Low evidence (${lowCount})`],
                   ] as const
                 ).map(([k, label]) => (
@@ -281,14 +468,11 @@ export function SkillsView({
               <select
                 aria-label="Sort topics"
                 value={order}
-                onChange={(e) =>
-                  setOrder(
-                    e.target.value as "Index" | "Exposure" | "Unresolved",
-                  )
-                }
+                onChange={(e) => setOrder(e.target.value as SortOrder)}
                 className="h-8 rounded-md border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
               >
-                <option value="Index">Index</option>
+                <option value="Priority">Priority</option>
+                <option value="Proficiency">Difficulty level</option>
                 <option value="Exposure">Exposure</option>
                 <option value="Unresolved">Unresolved</option>
               </select>
@@ -316,20 +500,22 @@ export function SkillsView({
           ) : (
             <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
               {/* Column Header (Desktop) */}
-              <div className="hidden grid-cols-[minmax(0,1.4fr)_130px_160px_110px_120px_28px] items-center gap-3 bg-surface/60 px-3.5 py-2 font-mono text-[10px] font-medium uppercase tracking-wider text-muted md:grid">
+              <div className="hidden grid-cols-[minmax(0,1.4fr)_145px_185px_110px_110px_28px] items-center gap-3 bg-surface/60 px-3.5 py-2 font-mono text-[10px] font-medium uppercase tracking-wider text-muted md:grid">
                 <span>Topic</span>
-                <span>Classification</span>
-                <span>Residual vs curve</span>
+                <span>Assessment</span>
+                <span>Est. level (vs base)</span>
                 <span>Solved</span>
                 <span>Solve rate</span>
                 <span />
               </div>
 
               {list.map((t) => {
-                const cls = classify(t);
+                const cls = statusMeta(t.status);
                 const isOpen = !!expanded[t.tag];
-                const old = t.n - t.recent;
                 const solvePct = t.n ? Math.round((t.wins / t.n) * 100) : 0;
+                const supported =
+                  t.confidence === "high" || t.confidence === "moderate";
+                const v1 = v1ByTag.get(t.tag);
                 const practiceUrl = `/u/${h}/practice?topic=${encodeURIComponent(t.tag)}`;
 
                 return (
@@ -338,23 +524,46 @@ export function SkillsView({
                       type="button"
                       aria-expanded={isOpen}
                       onClick={() => toggleRow(t.tag)}
-                      className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2 px-3.5 py-2.5 text-left transition-colors hover:bg-surface/50 cursor-pointer md:grid-cols-[minmax(0,1.4fr)_130px_160px_110px_120px_28px]"
+                      className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2 px-3.5 py-2.5 text-left transition-colors hover:bg-surface/50 cursor-pointer md:grid-cols-[minmax(0,1.4fr)_145px_185px_110px_110px_28px]"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span className="truncate font-mono text-[13px] font-medium text-fg">
                           {t.tag}
                         </span>
                         <span className="font-mono text-[10px] text-subtle">
-                          w={t.weight.toFixed(1)}
+                          m={t.evidenceMass.toFixed(1)}
                         </span>
+                        {t.targetZone.bottleneck && (
+                          <Badge
+                            variant="negative"
+                            className="font-mono text-[9px] px-1.5 py-0"
+                          >
+                            Band wall
+                          </Badge>
+                        )}
+                        {t.contestComparison.gap && (
+                          <Badge
+                            variant="warning"
+                            className="font-mono text-[9px] px-1.5 py-0"
+                          >
+                            Contest gap
+                          </Badge>
+                        )}
                       </div>
 
-                      <div className="justify-self-end md:justify-self-start">
-                        <Badge variant={cls.variant}>{cls.label}</Badge>
+                      <div className="flex flex-wrap items-center gap-1 justify-self-end md:justify-self-start">
+                        <Badge variant={cls.variant}>
+                          {t.confidence === "low" ? "Low evidence" : cls.label}
+                        </Badge>
                       </div>
 
                       <div className="col-span-2 flex items-center justify-between gap-3 md:col-span-1">
-                        <ResidualBar score={t.score} />
+                        <GapBar
+                          proficiency={t.proficiency}
+                          relativeGap={t.relativeGap}
+                          status={t.status}
+                          supported={supported}
+                        />
                         <span className="font-mono text-xs text-muted md:hidden">
                           {t.wins} / {t.n} solved
                         </span>
@@ -370,11 +579,13 @@ export function SkillsView({
                           <div
                             className={cn(
                               "h-full rounded-full",
-                              cls.key === "weak"
+                              t.status === "priority_weakness"
                                 ? "bg-negative"
-                                : cls.key === "low"
-                                  ? "bg-subtle"
-                                  : "bg-accent",
+                                : t.status === "relative_weakness"
+                                  ? "bg-warning"
+                                  : !supported
+                                    ? "bg-subtle"
+                                    : "bg-accent",
                             )}
                             style={{ width: `${solvePct}%` }}
                           />
@@ -394,55 +605,90 @@ export function SkillsView({
                         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                           <div className="rounded-md border border-border bg-card px-3 py-2">
                             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                              Confidence &amp; First-try
+                              Evidence &amp; First-try
                             </div>
                             <div className="mt-1 font-mono text-xs text-fg">
-                              {t.weight.toFixed(1)} weighted obs · {t.first}{" "}
-                              first-try
+                              {t.evidenceMass.toFixed(1)} mass ({t.confidence})
+                              · {t.firstTry} first-try
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-muted">
+                              {t.status === "coverage_gap"
+                                ? "Core coverage gap · "
+                                : ""}
+                              V1 index:{" "}
+                              {v1?.score == null
+                                ? "low evidence"
+                                : `${v1.score > 0 ? "+" : ""}${v1.score} pts`}
                             </div>
                           </div>
+
                           <div className="rounded-md border border-border bg-card px-3 py-2">
                             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                              Mean difficulty
+                              Difficulty &amp; Target Zone
                             </div>
                             <div className="mt-1 font-mono text-xs text-fg">
-                              Attempted {Math.round(t.sum / t.n)} · Solved{" "}
-                              {t.wins ? Math.round(t.winSum / t.wins) : "—"}
+                              Attempted{" "}
+                              {t.meanAttemptedDifficulty != null
+                                ? Math.round(t.meanAttemptedDifficulty)
+                                : "—"}{" "}
+                              · Solved{" "}
+                              {t.meanSolvedDifficulty != null
+                                ? Math.round(t.meanSolvedDifficulty)
+                                : "—"}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-muted">
+                              Zone {t.targetZone.min}–{t.targetZone.max}:{" "}
+                              {t.targetZone.wins}/{t.targetZone.count}
+                              {t.saturated ? ` · clipped ${t.saturated}` : ""}
                             </div>
                           </div>
+
                           <div className="rounded-md border border-border bg-card px-3 py-2">
                             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
                               Official vs Practice
                             </div>
                             <div className="mt-1 font-mono text-xs text-fg">
-                              Official {t.officialWins}/{t.official} · Practice{" "}
-                              {t.practiceWins}/{t.practice}
+                              Official {t.contexts.official.wins}/
+                              {t.contexts.official.n} · Practice{" "}
+                              {t.contexts.practice.wins}/{t.contexts.practice.n}
                             </div>
+                            {(t.contexts.virtual.n > 0 ||
+                              t.contexts.outOfCompetition.n > 0) && (
+                              <div className="mt-0.5 font-mono text-[11px] text-muted">
+                                Virtual {t.contexts.virtual.wins}/
+                                {t.contexts.virtual.n} · OOC{" "}
+                                {t.contexts.outOfCompetition.wins}/
+                                {t.contexts.outOfCompetition.n}
+                              </div>
+                            )}
                           </div>
+
                           <div className="rounded-md border border-border bg-card px-3 py-2">
                             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                              Recency split
+                              Recency &amp; Trend
                             </div>
                             <div className="mt-1 font-mono text-xs text-fg">
-                              Last 90d {t.recentWins}/{t.recent} · Earlier{" "}
-                              {t.wins - t.recentWins}/{old}
+                              Last 90d: {t.recentCount90d} · Last{" "}
+                              {formatAge(t.lastAttemptDays)}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-muted capitalize">
+                              Trend: {t.trend.label}
+                              {t.stale ? " · stale" : ""}
                             </div>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {Object.entries(t.bands)
-                              .sort((x, y) => Number(x[0]) - Number(y[0]))
-                              .map(([k, v]) => (
-                                <Badge
-                                  key={k}
-                                  variant="default"
-                                  className="font-mono text-[10px]"
-                                >
-                                  {k}–{+k + 399}: {v.wins}/{v.n}
-                                </Badge>
-                              ))}
+                            {t.bands200.map((b) => (
+                              <Badge
+                                key={b.band}
+                                variant="default"
+                                className="font-mono text-[10px]"
+                              >
+                                {b.band}–{b.band + 199}: {b.wins}/{b.n}
+                              </Badge>
+                            ))}
                           </div>
                           <Button size="xs" variant="primary" asChild>
                             <a
@@ -452,7 +698,12 @@ export function SkillsView({
                                 navigate(practiceUrl);
                               }}
                             >
-                              {t.score == null ? "Explore" : "Practice"} {t.tag}
+                              {!supported
+                                ? "Diagnose"
+                                : t.stale
+                                  ? "Re-assess"
+                                  : "Practice"}{" "}
+                              {t.tag}
                               <ArrowRight className="h-3 w-3" />
                             </a>
                           </Button>
@@ -466,6 +717,48 @@ export function SkillsView({
           )}
         </CardContent>
       </Card>
+
+      {/* Unseen Curriculum Coverage Gaps */}
+      {unseenGaps.length > 0 && (
+        <Card>
+          <CardHeader className="flex-wrap">
+            <div>
+              <CardTitle>
+                Unseen core topics ({unseenGaps.length})
+              </CardTitle>
+              <CardDescription>
+                Core topics for the{" "}
+                <span className="font-mono text-fg">
+                  {assessment?.curriculumTier ?? "beginner"}
+                </span>{" "}
+                curriculum tier with no rated attempts in this window. Treated
+                as diagnostic opportunities rather than proven weaknesses.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="flex flex-wrap gap-2">
+              {unseenGaps.map((g) => {
+                const url = `/u/${h}/practice?topic=${encodeURIComponent(g.tag)}`;
+                return (
+                  <a
+                    key={g.tag}
+                    href={url}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(url);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface/60 px-2.5 py-1 font-mono text-xs text-fg transition-colors hover:border-accent hover:text-accent"
+                  >
+                    <span>{g.tag}</span>
+                    <ArrowRight className="h-3 w-3 text-subtle" />
+                  </a>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
