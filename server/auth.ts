@@ -7,7 +7,12 @@ import { z } from "zod";
 import { sql, UserError } from "./db.ts";
 import { handle } from "./cf.ts";
 import { normalizeZone } from "../src/calendar.ts";
-import { workspace, mergeGuest, type Workspace } from "./workspace.ts";
+import {
+  workspace,
+  mergeGuest,
+  MergeLimitError,
+  type Workspace,
+} from "./workspace.ts";
 export const MAX_WORKSPACES_PER_ACCOUNT = 25;
 export const MAX_WORKSPACE_BYTES = 1_000_000;
 export const MAX_ACCOUNT_STORAGE_BYTES = 5_000_000;
@@ -277,10 +282,17 @@ export async function auth(api: FastifyInstance, provider = google()) {
             const [row] =
               await tx`select version,document from workspaces where account=${owner(req)} and handle=${h}`;
             if ((row?.version ?? 0) !== version) return;
-            const next =
-              importGuest && row
-                ? mergeGuest(row.document as Workspace, document)
-                : document;
+            let next: Workspace;
+            try {
+              next =
+                importGuest && row
+                  ? mergeGuest(row.document as Workspace, document)
+                  : document;
+            } catch (e) {
+              if (e instanceof MergeLimitError)
+                throw new UserError(e.statusCode, e.message);
+              throw e;
+            }
             const bytes = Buffer.byteLength(JSON.stringify(next));
             if (bytes > MAX_WORKSPACE_BYTES)
               throw new UserError(

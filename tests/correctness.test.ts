@@ -1,0 +1,300 @@
+import { describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { analyze, recommend } from "../server/analytics.ts";
+import type { Problem, Sub } from "../server/cf.ts";
+import {
+  computeFeedback,
+  mergeGuest,
+  MergeLimitError,
+  type Workspace,
+} from "../server/workspace.ts";
+
+const nowSec = Date.parse("2026-12-14T00:00:00Z") / 1000;
+
+function sub(id: number, overrides: Partial<Sub> = {}): Sub {
+  return {
+    id,
+    creationTimeSeconds: nowSec - id * 86400,
+    problem: {
+      contestId: 100 + id,
+      index: "A",
+      name: `P${id}`,
+      rating: 1200,
+      tags: ["dp"],
+    },
+    author: { participantType: "PRACTICE" },
+    programmingLanguage: "C++",
+    verdict: "OK",
+    ...overrides,
+  };
+}
+
+describe("AUD-09 explicit difficulty bounds in recommend()", () => {
+  it("honors explicit min/max outside target ± 400 and anchors aims inside the requested range", () => {
+    const pool: Problem[] = [
+      { contestId: 2001, index: "A", name: "Hard1", rating: 1800, tags: ["dp"] },
+      {
+        contestId: 2002,
+        index: "A",
+        name: "Hard2",
+        rating: 1900,
+        tags: ["graphs"],
+      },
+      {
+        contestId: 2003,
+        index: "A",
+        name: "Hard3",
+        rating: 2000,
+        tags: ["math"],
+      },
+    ];
+    const items = recommend([], pool, 1200, "Balanced", nowSec, {
+      mode: "Balanced",
+      min: 1800,
+      max: 2000,
+      target: 0,
+      count: 3,
+      minutes: 90,
+      topic: "",
+      fresh: false,
+    });
+    expect(items).toHaveLength(3);
+    expect(items.every((x) => x.aim >= 1800 && x.aim <= 2000)).toBe(true);
+    expect(
+      items.every((x) => x.p.rating! >= 1800 && x.p.rating! <= 2000),
+    ).toBe(true);
+  });
+});
+
+describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversity", () => {
+  it("ranks confirmed negative evidence above unseen/untagged problems and aligns Weak topics with <= -3", () => {
+    // dp score = -2 (Near reference in UI)
+    const nearRefHist: Sub[] = [
+      sub(1, { verdict: "OK" }),
+      sub(2, {
+        verdict: "WRONG_ANSWER",
+        problem: { contestId: 102, index: "A", name: "P2", rating: 1200, tags: ["dp"] },
+      }),
+      sub(3, {
+        creationTimeSeconds: nowSec - 2 * 86400 + 60,
+        verdict: "OK",
+        problem: { contestId: 102, index: "A", name: "P2", rating: 1200, tags: ["dp"] },
+      }),
+      sub(4, { verdict: "WRONG_ANSWER" }),
+      sub(5, { verdict: "WRONG_ANSWER" }),
+    ];
+    const dpNear = analyze(nearRefHist, 1200, nowSec).skills.find(
+      (s) => s.tag === "dp",
+    );
+    expect(dpNear?.score).toBe(-2);
+
+    const pool: Problem[] = [
+      { contestId: 3001, index: "A", name: "WeakDP", rating: 1200, tags: ["dp"] },
+      { contestId: 3002, index: "A", name: "Untagged", rating: 1200, tags: [] },
+      {
+        contestId: 3003,
+        index: "A",
+        name: "UnseenFFT",
+        rating: 1200,
+        tags: ["fft"],
+      },
+    ];
+
+    // Confirmed negative-evidence fresh dp (-2 -> +2) must outrank unseen/untagged (0)
+    const freshBalanced = recommend(nearRefHist, pool, 1200, "Balanced", nowSec, {
+      mode: "Balanced",
+      min: 0,
+      max: 5000,
+      target: 0,
+      count: 3,
+      minutes: 90,
+      topic: "",
+      fresh: true,
+    });
+    expect(freshBalanced[0].p.name).toBe("WeakDP");
+
+    // Weak topics mode must NOT admit score=-2 (UI classifies <= -3 as Below reference)
+    expect(
+      recommend(nearRefHist, pool, 1200, "Weak topics", nowSec),
+    ).toHaveLength(0);
+
+    // Adding one more dp failure pushes dp to <= -3 -> Weak topics mode admits it
+    const weakHist = [...nearRefHist, sub(6, { verdict: "WRONG_ANSWER" })];
+    const dpWeak = analyze(weakHist, 1200, nowSec).skills.find(
+      (s) => s.tag === "dp",
+    );
+    expect(dpWeak!.score!).toBeLessThanOrEqual(-3);
+    const weakRecs = recommend(weakHist, pool, 1200, "Weak topics", nowSec);
+    expect(weakRecs.some((r) => r.p.name === "WeakDP")).toBe(true);
+
+    // Explicit options.topic uses requested topic in explanation and does not penalize pure-topic problems
+    const dpOnlyPool: Problem[] = [
+      { contestId: 4001, index: "A", name: "PureDP1", rating: 1200, tags: ["dp"] },
+      { contestId: 4002, index: "A", name: "PureDP2", rating: 1200, tags: ["dp"] },
+    ];
+    const topicRecs = recommend(weakHist, dpOnlyPool, 1200, "Balanced", nowSec, {
+      mode: "Balanced",
+      min: 0,
+      max: 5000,
+      target: 0,
+      count: 2,
+      minutes: 60,
+      topic: "dp",
+      fresh: true,
+    });
+    expect(topicRecs).toHaveLength(2);
+    expect(topicRecs[0].why).toMatch(/^dp · index/);
+    expect(topicRecs[1].score).toBe(topicRecs[0].score);
+  });
+});
+
+describe("AUD-11 adaptive feedback preservation and dead-zone elimination", () => {
+  it("preserves prior session feedback across newer unmarked Planned sessions and shifts target on positive reviews", () => {
+    const p = { contestId: 10, index: "A", name: "T", rating: 1200, tags: ["dp"] };
+    const settings = {
+      mode: "Balanced" as const,
+      min: 0,
+      max: 5000,
+      target: 0,
+      count: 4,
+      minutes: 90,
+      topic: "",
+      fresh: false,
+    };
+    const makePlanned = (): Workspace["sessions"][number] => ({
+      id: randomUUID(),
+      created: Date.now(),
+      state: "Planned",
+      settings,
+      items: [
+        { p, role: "Warm-up" },
+        { p, role: "Consolidate" },
+        { p, role: "Stretch" },
+        { p, role: "Challenge" },
+      ],
+    });
+    const completedWithEasy: Workspace["sessions"][number] = {
+      id: randomUUID(),
+      created: Date.now() - 100_000,
+      state: "Completed",
+      settings,
+      items: [
+        { p, role: "Warm-up", feedback: "Easy", done: Date.now(), method: "Manual" },
+      ],
+    };
+    const docWith3Planned: Workspace = {
+      notes: {},
+      sessions: [
+        makePlanned(),
+        makePlanned(),
+        makePlanned(),
+        completedWithEasy,
+      ],
+    };
+    // 12 unmarked items in front must NOT erase the earlier Easy feedback
+    expect(computeFeedback(docWith3Planned)).toBe(1);
+
+    // 5 positive reviews produce +0.5 feedback, which shifts target symmetrically (+100)
+    const reviewOnlyDoc: Workspace = {
+      notes: {
+        "10/A": {
+          p,
+          note: "reviewed",
+          mistake: "",
+          assisted: false,
+          stage: 3,
+          due: Date.now() + 86400000,
+          reviews: Array.from({ length: 5 }, (_, i) => ({
+            at: Date.now() - i * 1000,
+            ok: true,
+          })),
+        },
+      },
+      sessions: [],
+    };
+    const fb = computeFeedback(reviewOnlyDoc);
+    expect(fb).toBe(0.5);
+    const pool: Problem[] = [1000, 1100, 1200, 1300, 1400].map((r, i) => ({
+      contestId: 5000 + i,
+      index: "A",
+      name: `R${r}`,
+      rating: r,
+      tags: ["math"],
+    }));
+    const baseAim = recommend([], pool, 1200, "Balanced", nowSec, undefined, [], 0)[0].aim;
+    const upAim = recommend([], pool, 1200, "Balanced", nowSec, undefined, [], fb)[0].aim;
+    const downAim = recommend([], pool, 1200, "Balanced", nowSec, undefined, [], -0.5)[0].aim;
+    expect(upAim).toBe(baseAim + 100);
+    expect(downAim).toBe(baseAim - 100);
+  });
+});
+
+describe("AUD-12 windowed skill evidence excludes pre-window solved problems", () => {
+  it("does not penalize an already-solved problem when a later WA occurs inside the date window", () => {
+    const rows: Sub[] = [
+      sub(1, {
+        creationTimeSeconds: Date.parse("2025-01-01T12:00:00Z") / 1000,
+        verdict: "OK",
+        problem: { contestId: 1, index: "A", name: "P1", rating: 1200, tags: ["dp"] },
+      }),
+      sub(2, {
+        creationTimeSeconds: Date.parse("2025-02-01T12:00:00Z") / 1000,
+        verdict: "WRONG_ANSWER",
+        problem: { contestId: 1, index: "A", name: "P1", rating: 1200, tags: ["dp"] },
+      }),
+    ];
+    const windowed = analyze(
+      rows,
+      1200,
+      Date.parse("2025-02-02T12:00:00Z") / 1000,
+      { since: "2025-02-01" },
+    );
+    expect(windowed.skills).toEqual([]);
+
+    // Conversely, a problem failed in Jan and solved in Feb IS counted in Feb window as a win
+    const upsolveRows: Sub[] = [
+      sub(1, {
+        creationTimeSeconds: Date.parse("2025-01-01T12:00:00Z") / 1000,
+        verdict: "WRONG_ANSWER",
+        problem: { contestId: 2, index: "A", name: "P2", rating: 1200, tags: ["dp"] },
+      }),
+      sub(2, {
+        creationTimeSeconds: Date.parse("2025-02-01T12:00:00Z") / 1000,
+        verdict: "OK",
+        problem: { contestId: 2, index: "A", name: "P2", rating: 1200, tags: ["dp"] },
+      }),
+    ];
+    const windowedWin = analyze(
+      upsolveRows,
+      1200,
+      Date.parse("2025-02-02T12:00:00Z") / 1000,
+      { since: "2025-02-01" },
+    );
+    expect(windowedWin.skills[0]).toMatchObject({ tag: "dp", n: 1, wins: 1 });
+  });
+});
+
+describe("AUD-13 actionable guest import merge limit errors", () => {
+  it("throws MergeLimitError with exact combined count when guest import exceeds 500 notes", () => {
+    const mkNotes = (start: number, count: number) => {
+      const notes: Workspace["notes"] = {};
+      for (let i = start; i < start + count; i++) {
+        notes[`${i}/A`] = {
+          p: { contestId: i, index: "A", name: `P${i}`, tags: [] },
+          note: "n",
+          mistake: "",
+          assisted: false,
+          stage: 0,
+          due: 0,
+        };
+      }
+      return notes;
+    };
+    const existing: Workspace = { notes: mkNotes(1, 400), sessions: [] };
+    const incoming: Workspace = { notes: mkNotes(401, 150), sessions: [] };
+    expect(() => mergeGuest(existing, incoming)).toThrow(MergeLimitError);
+    expect(() => mergeGuest(existing, incoming)).toThrow(
+      /combined notes \(550\) exceed the 500-note limit/,
+    );
+  });
+});

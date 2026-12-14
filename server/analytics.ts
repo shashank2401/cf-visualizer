@@ -168,6 +168,8 @@ export function analyze(
   for (const list of groups.values()) {
     const cohort = list.filter(inWindow);
     if (!cohort.length) continue;
+    const firstOk = list.find((x) => x.verdict === "OK");
+    if (since && firstOk && day(firstOk.creationTimeSeconds) < since) continue;
     const s = list[0],
       p = s.problem;
     if (!p.rating || !cohort.some((x) => x.verdict && x.verdict !== "TESTING"))
@@ -305,11 +307,17 @@ export function recommend(
   const goal = options?.target
     ? Math.max(-100, Math.min(100, (options.target - reference) * 0.25))
     : 0;
-  const target = Math.max(
+  const customRange = Boolean(
+    options && (options.min > 0 || options.max < 5000),
+  );
+  const rawTarget = Math.max(
     800,
-    Math.round((reference + goal + drift + feedback * 100) / 100) * 100 +
+    Math.round((reference + goal + drift + feedback * 120) / 100) * 100 +
       (mode === "Speed" ? -200 : mode === "Progression" ? 200 : 0),
   );
+  const target = customRange
+    ? Math.max(Math.max(800, options!.min), Math.min(options!.max, rawTarget))
+    : rawTarget;
   const seen = new Set(exposure);
   const stats = new Map(a.skills.map((s) => [s.tag, s.score]));
 
@@ -347,19 +355,28 @@ export function recommend(
       (mode === "Retry" && !history.length)
     )
       continue;
-    const tag =
-      [...p.tags].sort(
-        (x, y) => (stats.get(x) ?? 0) - (stats.get(y) ?? 0),
-      )[0] ?? "mixed";
+    const sortedTags = [...p.tags].sort(
+      (x, y) => (stats.get(x) ?? 0) - (stats.get(y) ?? 0),
+    );
+    const tag = options?.topic ? options.topic : (sortedTags[0] ?? "mixed");
+    const diversityTag = options?.topic
+      ? (sortedTags.find((t) => t !== options.topic) ?? "")
+      : tag;
     const adjustment = stats.get(tag);
-    if (mode === "Weak topics" && (adjustment ?? 0) >= 0) continue;
+    if (mode === "Weak topics" && (adjustment ?? 0) > -3) continue;
     if (mode === "Speed" && !p.tags.includes("implementation")) continue;
     const distance = p.rating ? Math.abs(p.rating - target) : 600;
-    if (distance > 400 && mode !== "Retry" && mode !== "Upsolve") continue;
+    if (
+      !customRange &&
+      distance > 400 &&
+      mode !== "Retry" &&
+      mode !== "Upsolve"
+    )
+      continue;
     const recent = history.some((s) => s.creationTimeSeconds > now - 7 * 86400);
     const score =
       -(seen.has(p.contestId + "/" + p.index) ? 65 : 0) -
-      (adjustment ?? -3) +
+      (adjustment ?? 0) +
       (history.length ? 8 : 0) -
       (recent ? 15 : 0);
     const why = [
@@ -374,7 +391,7 @@ export function recommend(
     ];
     candidates.push({
       p,
-      tag,
+      tag: diversityTag,
       score,
       detail: why.slice(1).join(" / "),
       distance,
@@ -402,14 +419,20 @@ export function recommend(
           : delta === 100
             ? "Stretch"
             : "Challenge";
-    const aim = Math.max(800, target + delta);
+    const uncappedAim = Math.max(800, target + delta);
+    const aim = customRange
+      ? Math.max(
+          Math.max(800, options!.min),
+          Math.min(options!.max, uncappedAim),
+        )
+      : uncappedAim;
     let best = 0,
       top = -Infinity;
     for (const [j, c] of candidates.entries()) {
       const value =
         c.score -
         (c.p.rating ? Math.abs(c.p.rating - aim) : 600) / 10 -
-        (used.has(c.tag) ? 12 : 0);
+        (c.tag && used.has(c.tag) ? 12 : 0);
       if (
         value > top ||
         (value === top && key(c.p) < key(candidates[best].p))
@@ -419,7 +442,7 @@ export function recommend(
       }
     }
     const [choice] = candidates.splice(best, 1);
-    used.add(choice.tag);
+    if (choice.tag) used.add(choice.tag);
     result.push({
       p: choice.p,
       role,

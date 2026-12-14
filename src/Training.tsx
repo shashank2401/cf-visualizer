@@ -4,7 +4,12 @@ import { Link, Wait } from "./Dashboard";
 import { useData } from "./data";
 import { Identity, Clock, privateRequest } from "./Account";
 import { calendar, shift } from "./calendar";
-import { workspace, type Workspace, type Options } from "../server/workspace";
+import {
+  computeFeedback,
+  workspace,
+  type Workspace,
+  type Options,
+} from "../server/workspace";
 import type { Problem } from "../server/cf";
 import type { recommend } from "../server/analytics";
 type Plan = Workspace["sessions"][number];
@@ -484,24 +489,7 @@ function Generator({
     show(undefined);
     toggle(false);
     const items = doc.sessions.flatMap((s) => s.items).slice(0, 200);
-    const signals = items
-      .slice(0, 12)
-      .flatMap((i) =>
-        i.feedback === "Hard" || i.method === "Editorial"
-          ? [-1]
-          : i.feedback === "Easy"
-            ? [1]
-            : i.feedback === "Right"
-              ? [0]
-              : [],
-      );
-    const reviews = Object.values(doc.notes)
-      .flatMap((n) => n.reviews ?? [])
-      .sort((a, b) => b.at - a.at)
-      .slice(0, 5);
-    for (const review of reviews) signals.push(review.ok ? 0.25 : -1);
-    const feedback =
-      signals.reduce((sum, x) => sum + x, 0) / Math.max(1, signals.length);
+    const feedback = computeFeedback(doc);
     try {
       const res = await fetch("/api/" + h + "/practice", {
         method: "POST",

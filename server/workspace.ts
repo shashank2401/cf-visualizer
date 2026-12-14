@@ -76,14 +76,50 @@ export const workspace = z
   .strict();
 export type Workspace = z.infer<typeof workspace>;
 export type Options = z.infer<typeof settings>;
+export const MAX_NOTES = 500;
+export const MAX_SESSIONS = 150;
+export class MergeLimitError extends Error {
+  readonly statusCode = 422;
+}
+export function computeFeedback(doc: Workspace): number {
+  const signals = doc.sessions
+    .flatMap((s) => s.items)
+    .flatMap((i) =>
+      i.feedback === "Hard" || i.method === "Editorial"
+        ? [-1]
+        : i.feedback === "Easy"
+          ? [1]
+          : i.feedback === "Right"
+            ? [0]
+            : [],
+    )
+    .slice(0, 12);
+  const reviews = Object.values(doc.notes)
+    .flatMap((n) => n.reviews ?? [])
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 5);
+  for (const review of reviews) signals.push(review.ok ? 0.5 : -1);
+  return signals.reduce((sum, x) => sum + x, 0) / Math.max(1, signals.length);
+}
 export function mergeGuest(existing: Workspace, incoming: Workspace) {
   const ids = new Set(existing.sessions.map((s) => s.id));
+  const notes = { ...incoming.notes, ...existing.notes };
+  const sessions = [
+    ...existing.sessions,
+    ...incoming.sessions.filter((s) => !ids.has(s.id)),
+  ];
+  const noteCount = Object.keys(notes).length;
+  if (noteCount > MAX_NOTES)
+    throw new MergeLimitError(
+      `Cannot import guest data: combined notes (${noteCount}) exceed the ${MAX_NOTES}-note limit. Remove at least ${noteCount - MAX_NOTES} notes before importing.`,
+    );
+  if (sessions.length > MAX_SESSIONS)
+    throw new MergeLimitError(
+      `Cannot import guest data: combined sessions (${sessions.length}) exceed the ${MAX_SESSIONS}-session limit. Delete at least ${sessions.length - MAX_SESSIONS} older sessions before importing.`,
+    );
   return workspace.parse({
-    notes: { ...incoming.notes, ...existing.notes },
-    sessions: [
-      ...existing.sessions,
-      ...incoming.sessions.filter((s) => !ids.has(s.id)),
-    ],
+    notes,
+    sessions,
     settings: existing.settings ?? incoming.settings,
   });
 }
