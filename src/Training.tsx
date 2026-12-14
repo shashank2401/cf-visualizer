@@ -1,24 +1,67 @@
-import { useState, useEffect, useContext } from "react";
+import { useContext, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  BookmarkCheck,
+  BookmarkPlus,
+  BookOpen,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Clock as ClockIcon,
+  Eye,
+  EyeOff,
+  HardDrive,
+  Lock,
+  Play,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { modes } from "./modes";
-import { Link, Wait } from "./Dashboard";
 import { useData } from "./data";
-import { Identity, Clock, privateRequest } from "./Account";
+import { Clock, Identity, privateRequest } from "./Account";
 import { calendar, shift } from "./calendar";
 import {
   computeFeedback,
   workspace,
-  type Workspace,
   type Options,
+  type Workspace,
 } from "../server/workspace";
 import type { Problem } from "../server/cf";
 import type { recommend } from "../server/analytics";
+import { cn } from "./lib/utils";
+import { ProblemLink, RatingPill } from "./components/ProblemLink";
+import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "./components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/dialog";
+import { Input } from "./components/ui/input";
+import { Skeleton } from "./components/ui/skeleton";
+import { EmptyState, ErrorState } from "./components/ui/state";
+
 type Plan = Workspace["sessions"][number];
 type Note = Workspace["notes"][string];
 type Snapshot = { version: number; document: Workspace };
 type Evidence = Record<string, [number, number]>;
 type Result = { items: ReturnType<typeof recommend>; catalog: number };
+
 const id = (p: Problem) => p.contestId + "/" + p.index;
 const empty = (): Workspace => ({ notes: {}, sessions: [] });
+
 const defaults: Options = {
   target: 0,
   min: 0,
@@ -29,6 +72,7 @@ const defaults: Options = {
   fresh: false,
   mode: "Balanced",
 };
+
 const descriptions = [
   "Mix familiar difficulty with a harder finish.",
   "Focus on topics below the reference with enough evidence.",
@@ -37,6 +81,7 @@ const descriptions = [
   "Return to unsolved attempts.",
   "Revisit unresolved official contest attempts.",
 ];
+
 function noteFor(p: Problem): Note {
   return {
     p: p as Note["p"],
@@ -47,6 +92,7 @@ function noteFor(p: Problem): Note {
     due: 0,
   };
 }
+
 function guestData(storage: string): Workspace {
   const current = localStorage.getItem(storage);
   if (current) return JSON.parse(current);
@@ -57,6 +103,16 @@ function guestData(storage: string): Workspace {
     ),
   };
 }
+
+function sessionBadgeVariant(
+  state: Plan["state"],
+): "positive" | "accent" | "warning" | "outline" {
+  if (state === "Completed") return "positive";
+  if (state === "Active") return "accent";
+  if (state === "Abandoned") return "outline";
+  return "warning";
+}
+
 export default function Training({
   h,
   revision,
@@ -69,13 +125,18 @@ export default function Training({
   version: string;
 }) {
   const identity = useContext(Identity);
-  if (!identity)
+  if (!identity) {
     return (
-      <p>
-        Checking workspace access…{" "}
-        <button onClick={() => location.reload()}>Retry</button>
-      </p>
+      <Card>
+        <CardContent className="flex items-center justify-between gap-3 py-6 text-xs text-muted">
+          <span>Checking workspace access…</span>
+          <Button size="sm" onClick={() => location.reload()}>
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
     );
+  }
   return (
     <WorkspaceView
       key={h}
@@ -86,6 +147,7 @@ export default function Training({
     />
   );
 }
+
 function WorkspaceView({
   h,
   revision,
@@ -101,6 +163,7 @@ function WorkspaceView({
   const zone = useContext(Clock);
   const day = calendar(zone);
   const storage = "cf-work:" + h.toLowerCase();
+
   const [guest] = useState(() => {
     try {
       return workspace.parse(guestData(storage));
@@ -108,6 +171,7 @@ function WorkspaceView({
       return null;
     }
   });
+
   const [snapshot, set] = useState<Snapshot | undefined>(() =>
     user || !guest ? undefined : { version: 0, document: guest },
   );
@@ -115,12 +179,18 @@ function WorkspaceView({
   const [error, fail] = useState("");
   const [imported, mark] = useState(false);
   const [selected, select] = useState("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [revFilter, setRevFilter] = useState<
+    "all" | "due" | "upcoming" | "reviewed"
+  >("all");
+
   const endpoint = "workspace/" + h;
   const { data: evidence } = useData<Evidence>(
     h + "/acceptances",
     version,
     ready,
   );
+
   useEffect(() => {
     if (!user) return;
     let live = true;
@@ -133,12 +203,13 @@ function WorkspaceView({
       live = false;
     };
   }, [user, endpoint]);
+
   async function write(document: Workspace, importGuest = false) {
     if (!snapshot || busy) return;
     lock(true);
     fail("");
     try {
-      if (user)
+      if (user) {
         set(
           await privateRequest<Snapshot>(user, endpoint, "PUT", {
             document,
@@ -146,11 +217,12 @@ function WorkspaceView({
             importGuest,
           }),
         );
-      else {
-        if (!workspace.safeParse(document).success)
+      } else {
+        if (!workspace.safeParse(document).success) {
           throw Error(
             "Cannot save this workspace. Check the limits of 150 sessions, 500 saved problems and 4,000 characters per note.",
           );
+        }
         localStorage.setItem(storage, JSON.stringify(document));
         set({ document, version: snapshot.version + 1 });
       }
@@ -161,15 +233,24 @@ function WorkspaceView({
       lock(false);
     }
   }
-  if (!guest && !user)
+
+  if (!guest && !user) {
     return (
-      <p role="alert">
-        Unable to read guest data. Check site storage or back up the saved data
-        before clearing it. No local data was changed.
-      </p>
+      <ErrorState message="Unable to read guest data. Check site storage or back up the saved data before clearing it. No local data was changed." />
     );
-  if (!snapshot)
-    return error ? <Wait error={Error(error)} /> : <Wait error={null} />;
+  }
+
+  if (!snapshot) {
+    return error ? (
+      <ErrorState message={error} onRetry={() => location.reload()} />
+    ) : (
+      <div className="space-y-4">
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+
   const doc = snapshot.document;
   const plan = doc.sessions.find((s) => s.id === selected) ?? doc.sessions[0];
   const notes = Object.values(doc.notes).sort((a, b) => a.due - b.due);
@@ -178,142 +259,298 @@ function WorkspaceView({
   const recent = doc.sessions
     .flatMap((s) => s.items)
     .filter((i) => i.done && day(i.done / 1000) >= week);
+
+  const dueNotes = notes.filter((n) => n.due <= now);
+  const upcomingNotes = notes.filter((n) => n.due > now);
+  const reviewedNotes = notes.filter((n) => n.stage > 0);
+  const visibleNotes =
+    revFilter === "due"
+      ? dueNotes
+      : revFilter === "upcoming"
+        ? upcomingNotes
+        : revFilter === "reviewed"
+          ? reviewedNotes
+          : notes;
+
   function update(s: Plan) {
     const all = doc.sessions.map((x) => (x.id === s.id ? s : x));
     const saved = { ...doc.notes };
     for (const item of s.items) {
       const k = id(item.p);
-      if (item.done && !saved[k])
+      if (item.done && !saved[k]) {
         saved[k] = {
           ...noteFor(item.p),
           assisted: item.method === "Editorial",
           stage: 1,
           due: item.done + 86400000,
         };
-      if (item.method === "Editorial")
+      }
+      if (item.method === "Editorial") {
         saved[k] = { ...saved[k], assisted: true };
+      }
     }
     return write({ ...doc, notes: saved, sessions: all });
   }
+
   return (
-    <>
-      <div className="workspace">
-        <div>
-          <h3>
-            {user ? "Private workspace" : "Guest workspace"} · {h}
-          </h3>
-          <small>
-            {user
-              ? "Saved to your account. Public activity belongs to this unverified handle."
-              : "Saved only in this browser. Other users of this browser can read it."}
-          </small>
+    <div className="space-y-4">
+      {/* Workspace Storage & Weekly Activity Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted">
+            {user ? (
+              <Lock className="h-3.5 w-3.5 text-accent" />
+            ) : (
+              <HardDrive className="h-3.5 w-3.5" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg">
+              <span>{user ? "Private workspace" : "Guest workspace"}</span>
+              <span className="font-mono text-xs font-normal text-muted">
+                · {h}
+              </span>
+            </div>
+            <p className="text-xs text-muted">
+              {user
+                ? "Saved to your account. Public activity belongs to this unverified handle."
+                : "Saved only in this browser. Other users of this browser can read it."}
+            </p>
+          </div>
         </div>
-        <div>
-          <b>{recent.length} completed</b> ·{" "}
-          {recent.filter((i) => i.method === "Editorial").length} assisted{" "}
-          <small> / last 7 days</small>
+
+        <div className="flex items-center gap-3 font-mono text-xs">
+          <Badge variant="default">
+            <strong className="text-fg">{recent.length}</strong> completed
+          </Badge>
+          <span className="text-muted">
+            {recent.filter((i) => i.method === "Editorial").length} assisted /
+            7d
+          </span>
         </div>
       </div>
+
       {error && (
-        <p className="notice" role="alert">
-          {error} <button onClick={() => location.reload()}>Reload</button>
-        </p>
+        <ErrorState message={error} onRetry={() => location.reload()} />
       )}
+
+      {/* Optional Guest Data Import Banner */}
       {user &&
         guest &&
         !imported &&
         (Object.keys(guest.notes).length > 0 || guest.sessions.length > 0) && (
-          <p className="notice">
-            Import local notes and sessions for {h}? Existing cloud entries win.
-            The local copy stays on this device.{" "}
-            <button disabled={busy} onClick={() => write(guest, true)}>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-xs text-fg">
+            <span>
+              Import local notes and sessions for{" "}
+              <span className="font-mono font-medium">{h}</span>? Existing cloud
+              entries win. The local copy stays on this device.
+            </span>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={() => void write(guest, true)}
+            >
               Import guest data
-            </button>
-          </p>
+            </Button>
+          </div>
         )}
-      <fieldset disabled={busy}>
+
+      <fieldset disabled={busy} className="min-w-0 border-0 p-0 m-0 space-y-4">
         {revision ? (
           <>
-            <h3>
-              Due today · {notes.filter((n) => n.due <= now).length} of{" "}
-              {notes.length}
-            </h3>
-            <p>
-              Success schedules the next review in 1, 3, 7, 14, then 30 days. A
-              miss resets the interval and keeps the problem due.
-            </p>
-            {!notes.length && (
-              <article>Save a problem from Practice to begin.</article>
-            )}
-            {notes.map((n) => (
-              <Journal
-                key={id(n.p)}
-                note={n}
-                zone={zone}
-                save={(next) => {
-                  const saved = { ...doc.notes };
-                  if (next) saved[id(n.p)] = next;
-                  else delete saved[id(n.p)];
-                  return write({ ...doc, notes: saved });
-                }}
+            {/* Revision Summary & Filter Strip */}
+            <Card>
+              <CardHeader className="flex-wrap">
+                <div>
+                  <CardTitle>
+                    Spaced repetition queue · {dueNotes.length} due today
+                  </CardTitle>
+                  <CardDescription>
+                    Success advances the next review in 1, 3, 7, 14, then 30
+                    days. A miss resets the interval and keeps the problem due.
+                  </CardDescription>
+                </div>
+                <div
+                  className="inline-flex flex-wrap rounded-md border border-border bg-surface p-0.5 text-[11px]"
+                  role="group"
+                  aria-label="Filter revision queue"
+                >
+                  {(
+                    [
+                      ["all", `All (${notes.length})`],
+                      ["due", `Due now (${dueNotes.length})`],
+                      ["upcoming", `Upcoming (${upcomingNotes.length})`],
+                      ["reviewed", `Reviewed (${reviewedNotes.length})`],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setRevFilter(k)}
+                      className={cn(
+                        "rounded-[4px] px-2 py-0.5 font-medium transition-colors cursor-pointer",
+                        revFilter === k
+                          ? "bg-card text-fg shadow-2xs"
+                          : "text-muted hover:text-fg",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </CardHeader>
+            </Card>
+
+            {!notes.length ? (
+              <EmptyState
+                title="No saved problems in revision yet"
+                description="Save a problem from Practice or mark a session item solved to start tracking mistakes and spaced-repetition reviews."
               />
-            ))}
+            ) : !visibleNotes.length ? (
+              <EmptyState
+                title="No problems in this view"
+                description="Switch to another revision filter to inspect scheduled or completed problems."
+                action={
+                  <Button size="sm" onClick={() => setRevFilter("all")}>
+                    Show all ({notes.length})
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="space-y-3">
+                {visibleNotes.map((n) => (
+                  <Journal
+                    key={id(n.p)}
+                    note={n}
+                    zone={zone}
+                    now={now}
+                    save={(next) => {
+                      const saved = { ...doc.notes };
+                      if (next) saved[id(n.p)] = next;
+                      else delete saved[id(n.p)];
+                      return write({ ...doc, notes: saved });
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           </>
         ) : (
           <>
+            {/* Saved / Active Training Session */}
             {plan && (
-              <article>
-                <div className="title">
-                  <h3>My sessions</h3>
-                  <select
-                    aria-label="Saved sessions"
-                    value={plan.id}
-                    onChange={(e) => select(e.target.value)}
-                  >
-                    {doc.sessions.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {new Date(s.created).toLocaleString(undefined, {
-                          timeZone: zone,
-                        })}{" "}
-                        · {s.settings.mode} · {s.state}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <Session
-                  key={plan.id}
-                  value={plan}
-                  update={update}
-                  evidence={evidence}
-                />
-                <button
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Delete this training session? Saved notes will remain.",
-                      )
-                    )
-                      void write({
-                        ...doc,
-                        sessions: doc.sessions.filter((s) => s.id !== plan.id),
-                      });
-                  }}
+              <Card>
+                <CardHeader className="flex-wrap">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle>My sessions</CardTitle>
+                    <Badge variant={sessionBadgeVariant(plan.state)}>
+                      {plan.state}
+                    </Badge>
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {plan.settings.mode}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Saved sessions"
+                      value={plan.id}
+                      onChange={(e) => select(e.target.value)}
+                      className="h-8 max-w-full rounded-md border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
+                    >
+                      {doc.sessions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {new Date(s.created).toLocaleString(undefined, {
+                            timeZone: zone,
+                          })}{" "}
+                          · {s.settings.mode} · {s.state}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      className="text-muted hover:text-negative"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete session
+                    </Button>
+                  </div>
+                </CardHeader>
+
+                <CardContent>
+                  <Session
+                    key={plan.id}
+                    value={plan}
+                    update={update}
+                    evidence={evidence}
+                  />
+                </CardContent>
+
+                {/* Accessible Radix confirmation dialog replacing window.confirm */}
+                <Dialog
+                  open={confirmDeleteOpen}
+                  onOpenChange={setConfirmDeleteOpen}
                 >
-                  Delete session
-                </button>
-              </article>
+                  <DialogContent aria-label="Confirm session deletion">
+                    <DialogHeader>
+                      <div className="flex items-center gap-2 text-xs font-medium text-negative">
+                        <AlertTriangle className="h-4 w-4" />
+                        <span>Delete training session</span>
+                      </div>
+                      <DialogTitle>Delete this training session?</DialogTitle>
+                      <DialogDescription>
+                        This removes the session from your workspace history.
+                        Any saved problems and mistake journal notes will
+                        remain intact.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <div className="mt-5 flex items-center justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant="default"
+                        onClick={() => setConfirmDeleteOpen(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => {
+                          setConfirmDeleteOpen(false);
+                          void write({
+                            ...doc,
+                            sessions: doc.sessions.filter(
+                              (s) => s.id !== plan.id,
+                            ),
+                          });
+                        }}
+                      >
+                        Confirm delete
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              </Card>
             )}
+
+            {/* Practice Session Builder */}
             {ready ? (
               <Generator h={h} doc={doc} save={write} select={select} />
             ) : (
-              <p>Session generation requires a complete public history.</p>
+              <EmptyState
+                title="Session generation requires a complete public history"
+                description="Wait for synchronization to finish so solved problems and skill evidence can calibrate recommendations."
+              />
             )}
           </>
         )}
       </fieldset>
-    </>
+    </div>
   );
 }
+
 function Session({
   value: s,
   update,
@@ -329,6 +566,7 @@ function Session({
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [s.state]);
+
   const closed = !!s.ended;
   const items = s.items.map((item) => {
     const ac = evidence?.[id(item.p)];
@@ -338,9 +576,11 @@ function Session({
   });
   const detected = items.some((item, i) => item !== s.items[i]);
   const done = items.filter((i) => i.done).length;
+  const pct = items.length ? Math.round((done / items.length) * 100) : 0;
   const elapsed = s.started
     ? Math.max(0, Math.floor(((s.ended ?? now) - s.started) / 1000))
     : 0;
+
   function patch(index: number, change: Partial<Plan["items"][number]>) {
     return update({
       ...s,
@@ -349,111 +589,181 @@ function Session({
       ),
     });
   }
+
   return (
-    <>
-      <div className="filters">
-        <b>
-          {done} / {items.length} complete
-        </b>
-        <progress max={items.length} value={done} />
-        <span>
-          {Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed ·{" "}
-          {s.settings.minutes} min budget
-        </span>
-      </div>
-      <small>
-        Elapsed session time includes breaks. Public AC means a first public
-        acceptance after assignment. It cannot verify ownership or independent
-        work.
-      </small>
-      {detected && (
-        <p>
-          <button onClick={() => update({ ...s, items })}>
-            Save detected acceptances
-          </button>
-        </p>
-      )}
-      {items.map((item, i) => (
-        <div className="assignment" key={id(item.p)}>
-          <div>
-            <small>
-              {item.role} · {item.p.rating ?? "Unrated"}
-            </small>
-            <br />
-            <Link p={item.p} />
-          </div>
-          {(evidence?.[id(item.p)]?.[0] ?? Infinity) <= s.created && (
-            <span>Previously solved</span>
-          )}
-          {item.done ? (
-            <b>{item.method}</b>
-          ) : !closed && s.started ? (
-            <>
-              <button
-                onClick={() => patch(i, { done: Date.now(), method: "Manual" })}
-              >
-                Mark solved
-              </button>
-              <button
-                onClick={() =>
-                  patch(i, { done: Date.now(), method: "Editorial" })
-                }
-              >
-                Used editorial
-              </button>
-            </>
-          ) : null}
-          {!closed && (
-            <select
-              aria-label={"Difficulty feedback " + (i + 1)}
-              value={item.feedback ?? ""}
-              onChange={(e) =>
-                patch(i, { feedback: e.target.value as typeof item.feedback })
-              }
-            >
-              <option value="" disabled>
-                Feedback
-              </option>
-              <option>Hard</option>
-              <option>Right</option>
-              <option>Easy</option>
-            </select>
-          )}
+    <div className="space-y-4">
+      {/* Progress Bar & Elapsed Timer */}
+      <div className="space-y-2 rounded-md border border-border bg-surface/50 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-mono font-semibold text-fg">
+            {done} / {items.length} complete
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-mono text-muted">
+            <ClockIcon className="h-3.5 w-3.5" />
+            {Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed ·{" "}
+            {s.settings.minutes} min budget
+          </span>
         </div>
-      ))}
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+          <div
+            className="h-full rounded-full bg-accent transition-all"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+        <p className="text-[11px] text-muted">
+          Elapsed session time includes breaks. Public AC means a first public
+          acceptance after assignment and cannot verify independent work.
+        </p>
+      </div>
+
+      {detected && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-positive/30 bg-positive-soft px-3.5 py-2.5 text-xs text-fg">
+          <span>New public acceptances detected for this session.</span>
+          <Button
+            size="xs"
+            variant="primary"
+            onClick={() => void update({ ...s, items })}
+          >
+            <Check className="h-3.5 w-3.5" />
+            Save detected acceptances
+          </Button>
+        </div>
+      )}
+
+      {/* Session Problem List */}
+      <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+        {items.map((item, i) => (
+          <div
+            key={id(item.p)}
+            className="flex flex-wrap items-center justify-between gap-3 bg-card px-3.5 py-3"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="accent" className="font-mono text-[10px]">
+                  {item.role}
+                </Badge>
+                <RatingPill rating={item.p.rating} />
+                {(evidence?.[id(item.p)]?.[0] ?? Infinity) <= s.created && (
+                  <Badge variant="outline">Previously solved</Badge>
+                )}
+              </div>
+              <div className="text-sm">
+                <ProblemLink p={item.p} showExternal />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {item.done ? (
+                <Badge
+                  variant={item.method === "Editorial" ? "warning" : "positive"}
+                >
+                  {item.method}
+                </Badge>
+              ) : !closed && s.started ? (
+                <>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() =>
+                      void patch(i, { done: Date.now(), method: "Manual" })
+                    }
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
+                    Mark solved
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() =>
+                      void patch(i, { done: Date.now(), method: "Editorial" })
+                    }
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-warning" />
+                    Used editorial
+                  </Button>
+                </>
+              ) : null}
+
+              {!closed && (
+                <select
+                  aria-label={"Difficulty feedback " + (i + 1)}
+                  value={item.feedback ?? ""}
+                  onChange={(e) =>
+                    void patch(i, {
+                      feedback: e.target.value as typeof item.feedback,
+                    })
+                  }
+                  className="h-7 rounded-md border border-border bg-card-elevated px-2 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
+                >
+                  <option value="" disabled>
+                    Feedback
+                  </option>
+                  <option value="Hard">Hard</option>
+                  <option value="Right">Right</option>
+                  <option value="Easy">Easy</option>
+                </select>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Session Lifecycle Controls */}
       {!closed && (
-        <div className="filters">
+        <div className="flex flex-wrap items-center gap-2">
           {!s.started ? (
-            <button
-              className="primary"
+            <Button
+              size="sm"
+              variant="primary"
               onClick={() =>
-                update({ ...s, items, started: Date.now(), state: "Active" })
+                void update({
+                  ...s,
+                  items,
+                  started: Date.now(),
+                  state: "Active",
+                })
               }
             >
+              <Play className="h-3.5 w-3.5" />
               Start practice
-            </button>
+            </Button>
           ) : (
-            <button
-              className="primary"
+            <Button
+              size="sm"
+              variant="primary"
               onClick={() =>
-                update({ ...s, items, ended: Date.now(), state: "Completed" })
+                void update({
+                  ...s,
+                  items,
+                  ended: Date.now(),
+                  state: "Completed",
+                })
               }
             >
+              <Check className="h-3.5 w-3.5" />
               Finish session
-            </button>
+            </Button>
           )}
-          <button
+          <Button
+            size="sm"
+            variant="default"
             onClick={() =>
-              update({ ...s, items, ended: Date.now(), state: "Abandoned" })
+              void update({
+                ...s,
+                items,
+                ended: Date.now(),
+                state: "Abandoned",
+              })
             }
           >
             Abandon
-          </button>
+          </Button>
         </div>
       )}
-    </>
+    </div>
   );
 }
+
 function Generator({
   h,
   doc,
@@ -478,11 +788,13 @@ function Generator({
   const [message, tell] = useState("");
   const [reveal, toggle] = useState(false);
   const [loading, setLoading] = useState(false);
+
   function change(fields: Partial<Options>) {
     configure({ ...options, ...fields });
     show(undefined);
     tell("");
   }
+
   async function generate() {
     setLoading(true);
     tell("");
@@ -509,6 +821,7 @@ function Generator({
       setLoading(false);
     }
   }
+
   function plan() {
     if (!result) return;
     const s: Plan = {
@@ -522,158 +835,277 @@ function Generator({
     void save({ ...doc, settings: options, sessions: [s, ...doc.sessions] });
     show(undefined);
   }
+
   return (
-    <>
-      <article>
-        <h3>Build a practice session</h3>
-        <fieldset disabled={loading}>
-          <div className="filters">
-            {modes.map((m) => (
-              <button
-                key={m}
-                aria-pressed={options.mode === m}
-                className={options.mode === m ? "primary" : ""}
-                onClick={() => change({ mode: m })}
-              >
-                {m}
-              </button>
-            ))}
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex-wrap">
+          <div>
+            <CardTitle>Build a practice session</CardTitle>
+            <CardDescription>
+              {descriptions[modes.indexOf(options.mode)]}
+            </CardDescription>
           </div>
-          <p>{descriptions[modes.indexOf(options.mode)]}</p>
-          <form
-            className="builder"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void generate();
-            }}
-          >
-            {(
-              [
-                ["target", "Rating goal", 0, 5000],
-                ["min", "Min difficulty", 0, 5000],
-                ["max", "Max difficulty", 800, 5000],
-                ["count", "Problems", 1, 12],
-                ["minutes", "Minutes", 10, 600],
-              ] as const
-            ).map(([k, label, min, max]) => (
-              <label key={k}>
-                {label}
-                <input
-                  type="number"
-                  min={min}
-                  max={max}
-                  value={options[k] || ""}
-                  placeholder="Auto"
-                  required={min > 0}
-                  onChange={(e) => change({ [k]: Number(e.target.value) })}
+          <Badge variant="outline" className="font-mono text-[10px]">
+            Adaptive · spoiler-safe
+          </Badge>
+        </CardHeader>
+
+        <CardContent className="space-y-4">
+          <fieldset disabled={loading} className="min-w-0 border-0 p-0 m-0 space-y-4">
+            {/* Mode Selector */}
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Practice mode">
+              {modes.map((m) => {
+                const active = options.mode === m;
+                return (
+                  <Button
+                    key={m}
+                    size="sm"
+                    variant={active ? "primary" : "default"}
+                    aria-pressed={active}
+                    onClick={() => change({ mode: m })}
+                  >
+                    {m}
+                  </Button>
+                );
+              })}
+            </div>
+
+            {/* Configuration Grid */}
+            <form
+              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void generate();
+              }}
+            >
+              {(
+                [
+                  ["target", "Rating goal", 0, 5000],
+                  ["min", "Min difficulty", 0, 5000],
+                  ["max", "Max difficulty", 800, 5000],
+                  ["count", "Problems", 1, 12],
+                  ["minutes", "Minutes", 10, 600],
+                ] as const
+              ).map(([k, label, min, max]) => (
+                <label key={k} className="space-y-1 text-xs text-muted">
+                  <span className="block font-medium text-fg-secondary">
+                    {label}
+                  </span>
+                  <Input
+                    type="number"
+                    min={min}
+                    max={max}
+                    value={options[k] || ""}
+                    placeholder="Auto"
+                    required={min > 0}
+                    onChange={(e) => change({ [k]: Number(e.target.value) })}
+                    className="h-8 font-mono text-xs"
+                  />
+                </label>
+              ))}
+
+              <label className="space-y-1 text-xs text-muted">
+                <span className="block font-medium text-fg-secondary">
+                  Preferred topic
+                </span>
+                <Input
+                  placeholder="Any tag"
+                  maxLength={60}
+                  value={options.topic}
+                  onChange={(e) =>
+                    change({ topic: e.target.value.toLowerCase() })
+                  }
+                  className="h-8 font-mono text-xs"
                 />
               </label>
-            ))}
-            <label>
-              Preferred topic
-              <input
-                placeholder="Any tag"
-                maxLength={60}
-                value={options.topic}
-                onChange={(e) =>
-                  change({ topic: e.target.value.toLowerCase() })
-                }
-              />
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={options.fresh}
-                onChange={(e) => change({ fresh: e.target.checked })}
-              />{" "}
-              Fresh only
-            </label>
-            <button className="primary" disabled={options.min > options.max}>
-              {loading ? "Generating…" : "Generate session"}
-            </button>
-          </form>
-          {options.min > options.max && (
-            <p role="alert">Minimum must not exceed maximum.</p>
-          )}
-        </fieldset>
-        <small>
-          Auto uses public rating and recent solves. Budget allows one slot per
-          20 minutes, or 10 for speed, with at least one slot. Timing is a
-          planning estimate.
-        </small>
-        {message && <p role="alert">{message}</p>}
-      </article>
-      {result && (
-        <>
-          <div className="filters">
-            {!!result.items.length && (
-              <>
-                <button className="primary" onClick={plan}>
-                  Save session
-                </button>
-                <button onClick={() => toggle(!reveal)}>
-                  {reveal ? "Hide tags" : "Reveal tags & evidence"}
-                </button>
-              </>
-            )}
-          </div>
-          {!result.catalog && (
-            <p>
-              Catalog unavailable. Only previously seen attempts can appear.
-            </p>
-          )}
-          {result.items.length < options.count && (
-            <p className="notice">
-              Found {result.items.length} of {options.count} within your filters
-              and time budget. Widen the range, allow prior attempts or increase
-              minutes.{" "}
-              <button onClick={() => change(defaults)}>Reset filters</button>
-            </p>
-          )}
-          {result.items.map(({ p, role, summary, why }) => (
-            <article className="task" key={id(p)}>
-              <div>
-                <small>
-                  {role} · {p.rating ?? "Unrated"}
-                </small>
-                <h3>
-                  <Link p={p} />
-                </h3>
-                <p>{summary}</p>
-                {reveal && (
-                  <p>
-                    {p.tags.join(", ")} · {why}
-                  </p>
-                )}
+
+              <label className="flex items-center gap-2 self-end pb-1.5 text-xs font-medium text-fg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={options.fresh}
+                  onChange={(e) => change({ fresh: e.target.checked })}
+                  className="h-4 w-4 rounded border-border accent-[var(--accent-solid)]"
+                />
+                <span>Fresh only</span>
+              </label>
+
+              <div className="flex items-end">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={options.min > options.max}
+                  className="w-full"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {loading ? "Generating…" : "Generate session"}
+                </Button>
               </div>
-              <button
-                disabled={!!doc.notes[id(p)]}
-                onClick={() =>
-                  save({ ...doc, notes: { ...doc.notes, [id(p)]: noteFor(p) } })
-                }
-              >
-                {doc.notes[id(p)] ? "Saved" : "+ Save"}
-              </button>
-            </article>
-          ))}
-        </>
+            </form>
+
+            {options.min > options.max && (
+              <p role="alert" className="text-xs text-negative">
+                Minimum must not exceed maximum.
+              </p>
+            )}
+          </fieldset>
+
+          <p className="text-[11px] text-muted">
+            Auto uses public rating, recent solves, and your prior session
+            feedback. Budget allows one slot per 20 minutes (10 for Speed),
+            minimum one slot.
+          </p>
+
+          {message && <ErrorState message={message} />}
+        </CardContent>
+      </Card>
+
+      {/* Generated Session Preview */}
+      {result && (
+        <Card>
+          <CardHeader className="flex-wrap">
+            <div>
+              <CardTitle>
+                Generated recommendations ({result.items.length})
+              </CardTitle>
+              <CardDescription>
+                Tags stay hidden until you explicitly reveal them.
+              </CardDescription>
+            </div>
+            {result.items.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="default"
+                  onClick={() => toggle((v) => !v)}
+                >
+                  {reveal ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  {reveal ? "Hide tags" : "Reveal tags & evidence"}
+                </Button>
+                <Button size="sm" variant="primary" onClick={plan}>
+                  <Save className="h-3.5 w-3.5" />
+                  Save session
+                </Button>
+              </div>
+            )}
+          </CardHeader>
+
+          <CardContent className="space-y-3">
+            {!result.catalog && (
+              <div className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-fg">
+                Catalog unavailable. Only previously seen attempts can appear.
+              </div>
+            )}
+
+            {result.items.length < options.count && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
+                <span>
+                  Found {result.items.length} of {options.count} within your
+                  filters and time budget. Widen the range, allow prior attempts
+                  or increase minutes.
+                </span>
+                <Button size="xs" onClick={() => change(defaults)}>
+                  Reset filters
+                </Button>
+              </div>
+            )}
+
+            {!result.items.length ? (
+              <EmptyState
+                title="No matching problems found"
+                description="Try widening your difficulty range, switching mode, or unchecking Fresh only."
+              />
+            ) : (
+              <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+                {result.items.map(({ p, role, summary, why }) => {
+                  const isSaved = !!doc.notes[id(p)];
+                  return (
+                    <div
+                      key={id(p)}
+                      className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="accent" className="font-mono text-[10px]">
+                            {role}
+                          </Badge>
+                          <RatingPill rating={p.rating} />
+                        </div>
+                        <div className="text-sm">
+                          <ProblemLink p={p} showExternal />
+                        </div>
+                        <p className="text-xs text-muted">{summary}</p>
+                        {reveal && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted">
+                            <span className="font-mono text-[11px] text-fg-secondary">
+                              {p.tags.join(", ")}
+                            </span>
+                            <span>·</span>
+                            <span>{why}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <Button
+                        size="sm"
+                        variant={isSaved ? "secondary" : "default"}
+                        disabled={isSaved}
+                        onClick={() =>
+                          void save({
+                            ...doc,
+                            notes: { ...doc.notes, [id(p)]: noteFor(p) },
+                          })
+                        }
+                      >
+                        {isSaved ? (
+                          <>
+                            <BookmarkCheck className="h-3.5 w-3.5 text-positive" />
+                            Saved
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="h-3.5 w-3.5" />+ Save
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
-    </>
+    </div>
   );
 }
+
 function Journal({
   note: n,
   save,
   zone,
+  now,
 }: {
   note: Note;
   save: (value: Note | null) => Promise<void>;
   zone: string;
+  now: number;
 }) {
   const [draft, edit] = useState(n.note);
+  const [showHistory, setShowHistory] = useState(false);
+
   useEffect(() => {
     edit(n.note);
   }, [n.note]);
+
+  const isDue = n.due <= now;
+  const dirty = draft !== n.note;
+
   function revise(ok: boolean) {
     const at = Date.now();
     return save({
@@ -684,78 +1116,165 @@ function Journal({
       reviews: [{ at, ok }, ...(n.reviews ?? [])].slice(0, 500),
     });
   }
+
   return (
-    <article>
-      <Link p={n.p} />
-      <p>
-        {n.due ? "Review " + calendar(zone)(n.due / 1000) : "Due now"} ·{" "}
-        {n.stage} consecutive successes
-      </p>
-      <div className="filters">
-        <select
-          aria-label="Mistake category"
-          value={n.mistake}
-          onChange={(e) => save({ ...n, mistake: e.target.value })}
-        >
-          {[
-            ...new Set([
-              n.mistake,
-              "Unclassified",
-              "Missed observation",
-              "Incorrect algorithm",
-              "Implementation bug",
-              "Edge case",
-              "Complexity",
-              "Math",
-              "Misread statement",
-              "Time management",
-              "Other",
-            ]),
-          ].map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
-        <label>
-          <input
-            type="checkbox"
-            checked={n.assisted}
-            onChange={(e) => save({ ...n, assisted: e.target.checked })}
-          />{" "}
-          Used editorial
-        </label>
-      </div>
-      <textarea
-        aria-label="Mistake journal"
-        maxLength={4000}
-        placeholder="What observation would help next time?"
-        value={draft}
-        onChange={(e) => edit(e.target.value)}
-      />
-      <div className="filters">
-        <button
-          disabled={draft === n.note}
-          onClick={() => save({ ...n, note: draft })}
-        >
-          Save note
-        </button>
-        <button className="primary" onClick={() => revise(true)}>
-          {n.stage ? "Reviewed" : "Complete"}
-        </button>
-        <button onClick={() => revise(false)}>Missed · reset</button>
-        <button onClick={() => save({ ...n, due: Date.now() + 86400000 })}>
-          In 24 hours
-        </button>
-        <button onClick={() => save(null)}>Remove</button>
-      </div>
-      <details>
-        <summary>Review history ({n.reviews?.length ?? 0})</summary>
-        {n.reviews?.map((r) => (
-          <p key={r.at}>
-            {new Date(r.at).toLocaleString(undefined, { timeZone: zone })} ·{" "}
-            {r.ok ? "Success" : "Missed"}
-          </p>
-        ))}
-      </details>
-    </article>
+    <Card>
+      <CardHeader className="flex-wrap">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <ProblemLink p={n.p} showExternal className="text-sm" />
+            <RatingPill rating={n.p.rating} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <Badge
+              variant={isDue ? "warning" : "positive"}
+              className="font-mono text-[10px]"
+            >
+              <CalendarClock className="h-3 w-3" />
+              {n.due && !isDue
+                ? `Review ${calendar(zone)(n.due / 1000)}`
+                : "Due now"}
+            </Badge>
+            <span className="font-mono text-[11px]">
+              {n.stage} consecutive success{n.stage === 1 ? "" : "es"}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Mistake category"
+            value={n.mistake}
+            onChange={(e) => void save({ ...n, mistake: e.target.value })}
+            className="h-8 rounded-md border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
+          >
+            {[
+              ...new Set([
+                n.mistake,
+                "Unclassified",
+                "Missed observation",
+                "Incorrect algorithm",
+                "Implementation bug",
+                "Edge case",
+                "Complexity",
+                "Math",
+                "Misread statement",
+                "Time management",
+                "Other",
+              ]),
+            ].map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <label className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface/60 px-2.5 py-1.5 text-xs text-fg cursor-pointer">
+            <input
+              type="checkbox"
+              checked={n.assisted}
+              onChange={(e) => void save({ ...n, assisted: e.target.checked })}
+              className="h-3.5 w-3.5 accent-[var(--accent-solid)]"
+            />
+            <span>Used editorial</span>
+          </label>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-3">
+        <textarea
+          aria-label="Mistake journal"
+          maxLength={4000}
+          rows={3}
+          placeholder="What observation, invariant, or edge case would help next time?"
+          value={draft}
+          onChange={(e) => edit(e.target.value)}
+          className="w-full rounded-md border border-border bg-card-elevated px-3 py-2 text-xs leading-relaxed text-fg placeholder:text-subtle focus-visible:border-accent focus-visible:outline-none"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="default"
+              disabled={!dirty}
+              onClick={() => void save({ ...n, note: draft })}
+            >
+              <Save className="h-3 w-3" />
+              Save note
+            </Button>
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => void revise(true)}
+            >
+              <Check className="h-3 w-3" />
+              {n.stage ? "Reviewed" : "Complete"}
+            </Button>
+            <Button
+              size="xs"
+              variant="default"
+              onClick={() => void revise(false)}
+            >
+              <RotateCcw className="h-3 w-3" />
+              Missed · reset
+            </Button>
+            <Button
+              size="xs"
+              variant="default"
+              onClick={() => void save({ ...n, due: Date.now() + 86400000 })}
+            >
+              In 24 hours
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {(n.reviews?.length ?? 0) > 0 && (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setShowHistory((v) => !v)}
+                aria-expanded={showHistory}
+              >
+                Review history ({n.reviews?.length ?? 0})
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 transition-transform",
+                    showHistory && "rotate-180",
+                  )}
+                />
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void save(null)}
+              className="text-muted hover:text-negative"
+            >
+              <Trash2 className="h-3 w-3" />
+              Remove
+            </Button>
+          </div>
+        </div>
+
+        {showHistory && (n.reviews?.length ?? 0) > 0 && (
+          <div className="divide-y divide-border/60 rounded-md border border-border bg-surface/40 px-3 py-1.5 text-xs">
+            {n.reviews!.map((r) => (
+              <div
+                key={r.at}
+                className="flex items-center justify-between gap-2 py-1.5 font-mono text-[11px]"
+              >
+                <span className="text-muted">
+                  {new Date(r.at).toLocaleString(undefined, { timeZone: zone })}
+                </span>
+                <Badge variant={r.ok ? "positive" : "negative"}>
+                  {r.ok ? "Success" : "Missed"}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

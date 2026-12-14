@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
-@import "./styles/legacy.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

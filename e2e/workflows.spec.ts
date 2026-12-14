@@ -126,3 +126,37 @@ test("uses date boundaries, hides tags and resumes training", async ({
   await page.getByText("Finish session").click();
   await expect(page.getByText("1 / 1 complete")).toBeVisible();
 });
+test("redesigned controls: handle switcher, skill details, session delete dialog and revision filters", async ({
+  page,
+}) => {
+  await page.goto("/u/sample/skills");
+  await page.getByRole("button", { name: "Read the model" }).click();
+  await expect(page.getByText(/shrinkage with 8 neutral/)).toBeVisible();
+  await page.getByRole("button", { name: /math/ }).click();
+  await expect(page.getByText(/Official vs Practice/i)).toBeVisible();
+
+  // Ctrl+K HandleSwitcher opens a single dialog and switches handle cleanly
+  await page.keyboard.press("Control+k");
+  await expect(page.getByLabel("Enter Codeforces handle")).toHaveCount(1);
+  await page.getByLabel("Enter Codeforces handle").fill("second");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/u\/second/);
+
+  // Practice session deletion uses accessible Radix confirmation dialog (no window.confirm)
+  await page.locator("nav").getByText("practice").click();
+  await page.getByText("Generate session").click();
+  await page.getByText("+ Save").click();
+  await page.getByText("Save session").click();
+  await page.getByRole("button", { name: "Delete session" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Delete this training session?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(page.getByText("My sessions")).toHaveCount(0);
+
+  // Revision Due / Upcoming filter buttons work without errors
+  await page.locator("nav").getByText("revision").click();
+  await expect(page.getByRole("button", { name: /Due now \(1\)/ })).toBeVisible();
+  await page.getByRole("button", { name: /Upcoming \(0\)/ }).click();
+  await expect(page.getByText("No problems in this view")).toBeVisible();
+});
