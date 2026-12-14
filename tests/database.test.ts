@@ -50,7 +50,12 @@ it("queues once, resumes, persists rejudges and compares unrated profiles", asyn
       }),
     );
     await runJob(mock);
-    const r = await api.inject("/api/" + h + "/compare/empty");
+    const r = await api.inject(
+      "/api/" + h + "/compare/empty?zone=Asia%2FKolkata",
+    );
+    expect(
+      r.json().map((d: { stats: { zone: string } }) => d.stats.zone),
+    ).toEqual(["Asia/Kolkata", "Asia/Kolkata"]);
     expect(r.json()[0].stats).toMatchObject({ total: 500, solved: 1 });
     await sql`update profiles set state='queued' where handle=${h}`;
     await persist(h, [{ ...s, verdict: "WRONG_ANSWER" }], 451, true);

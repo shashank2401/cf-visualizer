@@ -36,6 +36,7 @@ test.beforeEach(async ({ page }) => {
       events: [1],
     };
     const fixtures: Record<string, unknown> = {
+      acceptances: {},
       peers: { size: 0, means: null },
       sync: status,
       status,
@@ -77,7 +78,9 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
 test("mobile history and theme", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/u/sample/submissions");
-  await expect(page.getByText("WRONG_ANSWER")).toBeAttached();
+  await expect(
+    page.locator("td").filter({ hasText: "WRONG_ANSWER" }),
+  ).toBeAttached();
   await page.getByLabel("Toggle theme").click();
   await expect(page.locator("[data-theme]")).toHaveAttribute(
     "data-theme",

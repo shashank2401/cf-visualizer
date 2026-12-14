@@ -176,7 +176,8 @@ export async function app(serve = false, provider = google()) {
   api.get(
     "/api/:h/peers",
     { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } },
-    async (req) => peers(params.parse(req.params).h),
+    async (req) =>
+      peers(params.parse(req.params).h, filters.parse(req.query).zone),
   );
   api.get(
     "/api/:h/skills",
@@ -200,7 +201,9 @@ export async function app(serve = false, provider = google()) {
   });
   api.get("/api/:h/compare/:other", async (req) => {
     const { h, other } = params.extend({ other: handle }).parse(req.params);
-    return Promise.all([overview(h), overview(other)]);
+    const { zone } = filters.parse(req.query);
+    const f = filters.parse({ zone });
+    return Promise.all([overview(h, f), overview(other, f)]);
   });
   api.get(
     "/api/:h/practice",

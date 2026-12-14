@@ -22,7 +22,7 @@ export function summarize(samples: ReturnType<typeof analyze>[]) {
     },
   };
 }
-export async function peers(h: string) {
+export async function peers(h: string, zone = "UTC") {
   const users =
     await sql`select p.handle from profiles p join profiles target on target.handle=${h}
  where p.state='complete' and target.state='complete' and p.handle<>target.handle
@@ -33,7 +33,14 @@ export async function peers(h: string) {
   for (const user of users) {
     const rows =
       await sql`select data from submissions where handle=${user.handle}`;
-    samples.push(analyze(rows.map((r) => r.data as Sub)));
+    samples.push(
+      analyze(
+        rows.map((r) => r.data as Sub),
+        undefined,
+        undefined,
+        { zone },
+      ),
+    );
   }
   return summarize(samples);
 }

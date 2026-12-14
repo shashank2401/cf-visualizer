@@ -51,6 +51,7 @@ test("real session cookies, guest import, switching, restored notes and deletion
     await page.getByText("Delete account", { exact: true }).click();
     await page.getByLabel("Confirm deletion").fill("DELETE");
     await page.getByRole("button", { name: "Permanently delete" }).click();
+    await page.waitForURL("http://127.0.0.1:3187/");
     await expect(page.getByRole("button", { name: "Guest" })).toBeVisible();
   }
   await login(alice);
@@ -62,6 +63,7 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await expect(page.getByText("Save note")).toBeDisabled();
   await page.getByRole("button", { name: "Account" }).click();
   await page.getByText("Sign out", { exact: true }).click();
+  await page.waitForURL("http://127.0.0.1:3187/");
   await expect(page.getByRole("button", { name: "Guest" })).toBeVisible();
   await login(bob);
   await expect(page.getByText("Import guest data")).toBeVisible();

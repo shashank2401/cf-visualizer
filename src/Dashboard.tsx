@@ -928,7 +928,7 @@ function Compare({ h, other, d }: { h: string; other: string; d: Overview }) {
   const valid = /^[\w.-]{1,24}$/.test(other) && /[a-z0-9]/i.test(other);
   const { data: s, error } = useProfile(valid ? other : "");
   const result = useData<Overview>(
-    other + "/overview",
+    other + "/overview?" + new URLSearchParams({ zone: d.stats.zone }),
     s?.updated ?? "",
     valid && s?.state === "complete",
   );
@@ -991,6 +991,19 @@ function Duel({ a, b }: { a: Overview; b: Overview }) {
   ];
   return (
     <>
+      <p className="coverage">
+        Lifetime public history · {a.stats.zone}. Last successful sync{" "}
+        {[a, b]
+          .map(
+            (v, i) =>
+              labels[i] +
+              " " +
+              (v.status.updated
+                ? calendar(a.stats.zone)(Date.parse(v.status.updated) / 1000)
+                : "pending"),
+          )
+          .join(" · ")}
+      </p>
       <Charts d={a} peer={b} />
       <div className="columns">
         <article>
@@ -1037,7 +1050,7 @@ function Duel({ a, b }: { a: Overview; b: Overview }) {
 }
 function Peers({ h, d }: { h: string; d: Overview }) {
   const { data, error } = useData<Awaited<ReturnType<typeof peers>>>(
-    h + "/peers",
+    h + "/peers?" + new URLSearchParams({ zone: d.stats.zone }),
     d.status.updated ?? "",
   );
   if (!data) return <Wait error={error} />;
@@ -1048,7 +1061,7 @@ function Peers({ h, d }: { h: string; d: Overview }) {
       <p>
         Up to 20 most recently synchronized complete profiles within 150 rating
         points, excluding this handle. A local convenience sample, with no
-        global percentiles.
+        global percentiles. Lifetime activity uses {d.stats.zone}.
       </p>
       {!m ? (
         <p>
