@@ -108,7 +108,9 @@ test("uses date boundaries, hides tags and resumes training", async ({
   page,
 }) => {
   await page.goto("/u/sample");
-  await page.getByLabel("Timezone").selectOption("Asia/Kolkata");
+  await page.getByLabel("Timezone").click();
+  await page.getByLabel("Search timezone").fill("Kolkata");
+  await page.getByRole("option", { name: /Kolkata/ }).click();
   await page.getByLabel("From", { exact: true }).fill("2024-01-01");
   await page.getByLabel("To", { exact: true }).fill("2024-01-31");
   await expect(page.getByText(/Inclusive dates in Asia/)).toBeVisible();

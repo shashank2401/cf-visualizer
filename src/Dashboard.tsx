@@ -1,28 +1,52 @@
-import { Clock, Zone } from "./Account";
-import { calendar, shift } from "./calendar";
 import {
   lazy,
   Suspense,
-  useState,
   useContext,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
   Activity,
   BookOpen,
   ChartPie,
+  ExternalLink,
   GitCompareArrows,
   Layers,
+  Menu,
+  Moon,
+  RefreshCw,
+  Sun,
   Target,
   Trophy,
+  X,
 } from "lucide-react";
 import type { peers } from "../server/peers";
 import type { Overview, Status } from "../server/api";
-import type { Problem, Sub, Rating } from "../server/cf";
+import type { Problem, Rating, Sub } from "../server/cf";
 import type { forensic } from "../server/analytics";
-import { useData, num, useProfile } from "./data";
+import { AccountMenu, Clock, Zone } from "./Account";
+import { calendar, shift } from "./calendar";
+import { num, useData, useProfile } from "./data";
+import {
+  cn,
+  formatSyncAge,
+  isValidHandle,
+  navigate,
+  rankInfo,
+  recordRecentHandle,
+} from "./lib/utils";
+import { BrandMark } from "./components/BrandMark";
+import { HandleSwitcher } from "./components/HandleSwitcher";
+import { Button } from "./components/ui/button";
+import { Dialog, DialogHeader, DialogTitle, SheetContent } from "./components/ui/dialog";
+import { Skeleton } from "./components/ui/skeleton";
+import { ErrorState } from "./components/ui/state";
+import { useToast } from "./components/ui/toast";
+import { OverviewView } from "./views/Overview";
+
 const Charts = lazy(() => import("./Charts"));
 const Training = lazy(() => import("./Training"));
+
 const tabs = [
   ["overview", Activity],
   ["skills", ChartPie],
@@ -32,44 +56,152 @@ const tabs = [
   ["submissions", Layers],
   ["compare", GitCompareArrows],
 ] as const;
+
+type TabName = (typeof tabs)[number][0];
+
 function subscribe(update: () => void) {
   window.addEventListener("popstate", update);
   return () => window.removeEventListener("popstate", update);
 }
+
 export default function Dashboard({
   h,
   status,
+  profileError,
+  onRefresh,
+  dark,
+  onToggleTheme,
 }: {
   h: string;
-  status: Status;
+  status?: Status;
+  profileError?: Error | null;
+  onRefresh: () => Promise<void>;
+  dark: boolean;
+  onToggleTheme: () => void;
 }) {
-  const parts = useSyncExternalStore(subscribe, () => location.pathname).split(
-    "/",
-  );
+  const pathname = useSyncExternalStore(subscribe, () => location.pathname);
+  const parts = pathname.split("/");
   const duel = parts[1] === "compare";
-  const tab = duel
+  const tab: TabName = duel
     ? "compare"
     : (tabs.find(([name]) => name === parts[3])?.[0] ?? "overview");
   const other = duel ? parts[3] : parts[4];
-  const [zone, setZone] = useState(useContext(Clock));
+
+  const clockZone = useContext(Clock);
+  const toast = useToast();
+  const [zone, setZone] = useState(clockZone);
   const [until, setUntil] = useState("");
   const [since, setSince] = useState("");
   const [min, setMin] = useState("");
+  const [brokenAvatar, setBrokenAvatar] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
   const filter = ["overview", "skills", "submissions"].includes(tab);
   const params = new URLSearchParams({ since, min, zone, until });
   if (!until) params.delete("until");
   if (!since) params.delete("since");
   if (!min) params.delete("min");
-  const version = [status.state, status.progress, status.updated].join("/");
+
+  const version = status
+    ? [status.state, status.progress, status.updated].join("/")
+    : "";
+  const info = status?.info ?? null;
+  const busy = status ? ["queued", "syncing"].includes(status.state) : true;
+  const rankStyle = rankInfo(info?.rating, info?.rank);
+
   const { data, error } = useData<Overview>(
     h + "/overview?" + (filter ? params : new URLSearchParams({ zone })),
     version,
+    !!info,
   );
-  return (
-    <Clock.Provider value={zone}>
-      <nav>
-        {tabs.map(([name, Icon]) => (
+
+  const todayInZone = calendar(zone)(Date.now() / 1000);
+  const preset30 = shift(todayInZone, -29);
+  const preset90 = shift(todayInZone, -89);
+  const preset365 = shift(todayInZone, -364);
+
+  function goTab(name: TabName) {
+    setMobileNavOpen(false);
+    navigate("/u/" + h + "/" + name);
+  }
+
+  async function triggerRefresh() {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+      toast(`Sync requested for ${h}`, "success");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const profileBlock = (
+    <div className="rounded-lg border border-border bg-card p-3">
+      <div className="flex items-center gap-2.5">
+        {info?.avatar && !brokenAvatar ? (
+          <img
+            alt=""
+            src={info.avatar}
+            onError={() => setBrokenAvatar(true)}
+            className="h-9 w-9 shrink-0 rounded-md border border-border object-cover"
+          />
+        ) : (
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface font-mono text-xs font-semibold text-accent">
+            {h.slice(0, 2).toUpperCase()}
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
           <a
+            href={"https://codeforces.com/profile/" + h}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex max-w-full items-center gap-1 truncate text-sm font-semibold text-fg hover:text-accent"
+          >
+            <span className="truncate">{info?.handle ?? h}</span>
+            <ExternalLink className="h-3 w-3 shrink-0 text-subtle" />
+          </a>
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+            {info && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium capitalize leading-none",
+                  rankStyle.badge,
+                )}
+              >
+                <span className={cn("h-1.5 w-1.5 rounded-full", rankStyle.dot)} />
+                {rankStyle.label}
+              </span>
+            )}
+            {info?.rating != null && (
+              <span className="font-mono text-[11px] font-medium text-fg-secondary tabular-nums">
+                {info.rating}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+      {info && (info.organization || info.city || info.country) && (
+        <p className="mt-2 truncate border-t border-border/70 pt-2 text-[11px] text-muted">
+          {[info.organization, info.city, info.country]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      )}
+    </div>
+  );
+
+  const navItems = (
+    <div className="space-y-0.5">
+      {tabs.map(([name, Icon]) => {
+        const active = tab === name;
+        return (
+          <a
+            key={name}
+            href={"/u/" + h + "/" + name}
+            aria-current={active ? "page" : undefined}
             onClick={(event) => {
               if (
                 event.metaKey ||
@@ -79,134 +211,475 @@ export default function Dashboard({
               )
                 return;
               event.preventDefault();
-              history.pushState(null, "", event.currentTarget.href);
-              window.dispatchEvent(new PopStateEvent("popstate"));
+              goTab(name);
             }}
-            ref={(el) => {
-              if (el && tab === name && el.parentElement)
-                el.parentElement.scrollLeft =
-                  el.offsetLeft - el.parentElement.offsetWidth / 2;
-            }}
-            aria-current={tab === name ? "page" : undefined}
-            key={name}
-            href={"/u/" + h + "/" + name}
+            className={cn(
+              "group flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium capitalize transition-colors",
+              active
+                ? "bg-accent-soft text-accent"
+                : "text-muted hover:bg-card hover:text-fg",
+            )}
           >
-            <Icon size={16} />
-            {name}
-          </a>
-        ))}
-      </nav>
-      <div className="title">
-        <h2>{tab}</h2>
-        <div className="filters">
-          <Zone
-            value={zone}
-            set={(z) => {
-              setZone(z);
-              localStorage.setItem("cf-zone", z);
-            }}
-          />
-          {filter && (
-            <>
-              <label>
-                From{" "}
-                <input
-                  type="date"
-                  value={since}
-                  onChange={(e) => setSince(e.target.value)}
-                />
-              </label>
-              <label>
-                To{" "}
-                <input
-                  type="date"
-                  min={since}
-                  value={until}
-                  onChange={(e) => setUntil(e.target.value)}
-                />
-              </label>
-              <select
-                aria-label="Minimum difficulty"
-                value={min}
-                onChange={(e) => setMin(e.target.value)}
-              >
-                <option value="">All difficulties</option>
-                {Array.from({ length: 15 }, (_, i) => 800 + i * 200).map(
-                  (n) => (
-                    <option key={n} value={n}>
-                      {n}+
-                    </option>
-                  ),
-                )}
-              </select>
-              {(since || until || min) && (
-                <button
-                  onClick={() => {
-                    setSince("");
-                    setUntil("");
-                    setMin("");
-                  }}
-                >
-                  Clear
-                </button>
+            <Icon
+              className={cn(
+                "h-4 w-4 shrink-0",
+                active ? "text-accent" : "text-subtle group-hover:text-fg",
               )}
-            </>
-          )}
+            />
+            <span>{name}</span>
+          </a>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <Clock.Provider value={zone}>
+      <div className="flex min-h-screen bg-bg text-fg">
+        {/* Desktop Persistent Sidebar */}
+        <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface/60 lg:flex">
+          <div className="flex h-13 items-center justify-between border-b border-border px-4">
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate("/");
+              }}
+              className="flex items-center gap-2 text-sm font-semibold tracking-[-0.02em] text-fg"
+            >
+              <BrandMark className="h-5 w-5" />
+              <span>CF Intelligence</span>
+            </a>
+          </div>
+
+          <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-3">
+            {profileBlock}
+            <nav aria-label="Workspace navigation">{navItems}</nav>
+          </div>
+
+          <div className="border-t border-border px-4 py-3 text-[11px] text-muted">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-subtle">
+              Public Codeforces API
+            </div>
+            <p className="mt-1 leading-snug text-muted">
+              Public history can omit restricted activity.
+            </p>
+          </div>
+        </aside>
+
+        {/* Mobile Drawer (only mounted when open to avoid duplicate nav landmarks) */}
+        <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+          <SheetContent aria-label="Mobile navigation">
+            <DialogHeader className="sr-only">
+              <DialogTitle>Navigation</DialogTitle>
+            </DialogHeader>
+            <div className="flex h-13 items-center justify-between border-b border-border px-4">
+              <a
+                href="/"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setMobileNavOpen(false);
+                  navigate("/");
+                }}
+                className="flex items-center gap-2 text-sm font-semibold text-fg"
+              >
+                <BrandMark className="h-5 w-5" />
+                <span>CF Intelligence</span>
+              </a>
+              <button
+                type="button"
+                aria-label="Close navigation"
+                onClick={() => setMobileNavOpen(false)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-card hover:text-fg cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-4 overflow-y-auto p-3">
+              {profileBlock}
+              {navItems}
+            </div>
+          </SheetContent>
+        </Dialog>
+
+        {/* Main Workspace Column */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Compact Sticky Top Bar */}
+          <header className="sticky top-0 z-30 border-b border-border bg-bg/90 backdrop-blur-md">
+            <div className="flex h-13 items-center justify-between gap-2 px-3 sm:px-6">
+              <div className="flex min-w-0 items-center gap-2">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="lg:hidden shrink-0"
+                  aria-label="Open navigation"
+                  onClick={() => setMobileNavOpen(true)}
+                >
+                  <Menu className="h-4 w-4" />
+                </Button>
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate("/");
+                  }}
+                  className="flex items-center gap-1.5 text-sm font-semibold text-fg lg:hidden shrink-0"
+                >
+                  <BrandMark className="h-5 w-5" />
+                </a>
+                <h1 className="truncate text-sm font-semibold capitalize tracking-[-0.01em] text-fg">
+                  {tab}
+                </h1>
+                <span className="hidden text-border-strong sm:inline">/</span>
+                <span className="hidden truncate font-mono text-xs text-muted sm:inline">
+                  {info?.handle ?? h}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <div className="hidden md:block">
+                  <HandleSwitcher currentHandle={h} />
+                </div>
+
+                {/* Single primary sync status pill */}
+                {status && (
+                  <div
+                    role="status"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-muted"
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        busy
+                          ? "bg-warning animate-pulse"
+                          : status.state === "failed"
+                            ? "bg-negative"
+                            : status.stale
+                              ? "bg-warning"
+                              : "bg-positive",
+                      )}
+                    />
+                    <span className="font-mono whitespace-nowrap">
+                      {busy
+                        ? `${status.progress && !status.updated ? "Partial · " : ""}${status.state} · ${num(status.progress)}`
+                        : status.state === "failed"
+                          ? info
+                            ? (status.error ?? "Sync failed")
+                            : "Sync failed"
+                          : `${status.stale ? "Stale" : "Synced"} · ${formatSyncAge(status.updated)}`}
+                    </span>
+                  </div>
+                )}
+
+                {status && !busy && (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={status.cooldown > 0 || refreshing}
+                    onClick={() => void triggerRefresh()}
+                    title="Refresh public Codeforces data"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "h-3.5 w-3.5 text-muted",
+                        refreshing && "animate-spin",
+                      )}
+                    />
+                    <span className="hidden sm:inline">
+                      {status.cooldown ? `Wait ${status.cooldown}s` : "Refresh"}
+                    </span>
+                  </Button>
+                )}
+
+                <AccountMenu />
+
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Toggle theme"
+                  onClick={onToggleTheme}
+                >
+                  {dark ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            {/* Mobile compact profile + horizontal section switcher */}
+            <div className="flex min-w-0 items-center gap-2 border-t border-border/70 px-3 py-1.5 lg:hidden">
+              <div className="min-w-0 flex-1 overflow-x-auto">
+                <div
+                  role="tablist"
+                  aria-label="Sections"
+                  className="flex items-center gap-1"
+                >
+                  {tabs.map(([name, Icon]) => {
+                    const active = tab === name;
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => goTab(name)}
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors cursor-pointer",
+                          active
+                            ? "bg-accent-soft text-accent"
+                            : "text-muted hover:bg-surface hover:text-fg",
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </header>
+
+          {/* Main Content Container */}
+          <main className="mx-auto w-full max-w-[1280px] flex-1 space-y-4 px-3 py-5 sm:px-6">
+            <div className="md:hidden">
+              <HandleSwitcher currentHandle={h} enableShortcut={false} />
+            </div>
+
+            {profileError && (
+              <ErrorState
+                message={profileError.message}
+                onRetry={() => location.reload()}
+              />
+            )}
+
+            {status && info && status.state !== "complete" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3.5 py-2.5 text-xs text-fg">
+                <span>
+                  {status.updated
+                    ? "Showing the last successful snapshot."
+                    : "Partial history. Counts may change."}{" "}
+                  Training unlocks after a successful sync.
+                </span>
+                {status.state === "failed" && !busy && (
+                  <Button
+                    size="xs"
+                    disabled={status.cooldown > 0}
+                    onClick={() => void triggerRefresh()}
+                  >
+                    Retry sync
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {/* Unified Filter Toolbar */}
+            {info && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-card px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Zone
+                      value={zone}
+                      set={(z) => {
+                        setZone(z);
+                        localStorage.setItem("cf-zone", z);
+                      }}
+                    />
+
+                    {filter && (
+                      <>
+                        <div className="hidden h-5 w-px bg-border sm:block" />
+                        <div
+                          className="inline-flex rounded-md border border-border bg-surface p-0.5 text-[11px]"
+                          aria-label="Date range presets"
+                        >
+                          {(
+                            [
+                              ["30D", preset30],
+                              ["90D", preset90],
+                              ["1Y", preset365],
+                              ["All", ""],
+                            ] as const
+                          ).map(([label, start]) => {
+                            const active =
+                              since === start && until === "";
+                            return (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() => {
+                                  setSince(start);
+                                  setUntil("");
+                                }}
+                                className={cn(
+                                  "rounded-[4px] px-2 py-0.5 font-mono font-medium transition-colors cursor-pointer",
+                                  active
+                                    ? "bg-card text-fg shadow-2xs"
+                                    : "text-muted hover:text-fg",
+                                )}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {filter && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <label className="inline-flex items-center gap-1.5 text-muted">
+                        <span>From</span>
+                        <input
+                          type="date"
+                          value={since}
+                          onChange={(e) => setSince(e.target.value)}
+                          className="h-8 rounded-md border border-border bg-card-elevated px-2 font-mono text-xs text-fg focus-visible:border-accent focus-visible:outline-none"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-muted">
+                        <span>To</span>
+                        <input
+                          type="date"
+                          min={since}
+                          value={until}
+                          onChange={(e) => setUntil(e.target.value)}
+                          className="h-8 rounded-md border border-border bg-card-elevated px-2 font-mono text-xs text-fg focus-visible:border-accent focus-visible:outline-none"
+                        />
+                      </label>
+                      <select
+                        aria-label="Minimum difficulty"
+                        value={min}
+                        onChange={(e) => setMin(e.target.value)}
+                        className="h-8 rounded-md border border-border bg-card-elevated px-2 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
+                      >
+                        <option value="">All difficulties</option>
+                        {Array.from(
+                          { length: 15 },
+                          (_, i) => 800 + i * 200,
+                        ).map((n) => (
+                          <option key={n} value={n}>
+                            {n}+
+                          </option>
+                        ))}
+                      </select>
+                      {(since || until || min) && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => {
+                            setSince("");
+                            setUntil("");
+                            setMin("");
+                          }}
+                        >
+                          Clear
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {filter && (min || since || until) && (
+                  <p className="text-xs text-muted">
+                    Inclusive dates in <span className="font-mono text-fg">{zone}</span>. First
+                    attempts and new solves use the earliest public record
+                    across all dates. Ratings remain all-time.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Main View Area */}
+            {!status ? (
+              <DashboardSkeleton />
+            ) : !info ? (
+              busy ? (
+                <DashboardSkeleton />
+              ) : (
+                <ErrorState
+                  message={status.error ?? `Unable to load profile ${h}.`}
+                  onRetry={() => void triggerRefresh()}
+                />
+              )
+            ) : (
+              <Suspense fallback={<DashboardSkeleton />}>
+                {!data ? (
+                  <Wait error={error} />
+                ) : tab === "overview" ? (
+                  <OverviewView d={data} until={until} h={h} />
+                ) : (
+                  <div className="legacy-view">
+                    {tab === "skills" ? (
+                      <Skills a={data.stats} h={h} />
+                    ) : tab === "contests" ? (
+                      <Contests d={data} h={h} version={version} />
+                    ) : tab === "submissions" ? (
+                      <History
+                        stats={data.stats}
+                        key={String(params)}
+                        prefix={h + "/submissions?" + params}
+                        version={version}
+                      />
+                    ) : tab === "compare" ? (
+                      <Compare h={h} other={other ?? ""} d={data} />
+                    ) : (
+                      <Training
+                        h={h}
+                        revision={tab === "revision"}
+                        version={version}
+                        ready={status.state === "complete"}
+                      />
+                    )}
+                  </div>
+                )}
+              </Suspense>
+            )}
+          </main>
+
+          <footer className="border-t border-border px-4 py-3 text-xs text-muted sm:px-6">
+            <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-2">
+              <span>CF Intelligence · Public Codeforces API</span>
+              <span>
+                Codeforces may show additional activity. Restricted submissions
+                can change counts and streaks.
+              </span>
+            </div>
+          </footer>
         </div>
       </div>
-      <div className="coverage">
-        <b>
-          Public API ·{" "}
-          {status.state === "complete" ? "history synced" : status.state}
-        </b>{" "}
-        Codeforces may show additional activity. Restricted or unavailable
-        submissions can change counts and streaks.
-      </div>
-      {filter && (min || since || until) && (
-        <p>
-          Inclusive dates in {zone}. First attempts and new solves use the
-          earliest public record across all dates. Ratings remain all-time.
-        </p>
-      )}
-      <Suspense fallback={<div className="skeleton" />}>
-        {!data ? (
-          <Wait error={error} />
-        ) : tab === "skills" ? (
-          <Skills a={data.stats} h={h} />
-        ) : tab === "contests" ? (
-          <Contests d={data} h={h} version={version} />
-        ) : tab === "submissions" ? (
-          <History
-            stats={data.stats}
-            key={String(params)}
-            prefix={h + "/submissions?" + params}
-            version={version}
-          />
-        ) : tab === "compare" ? (
-          <Compare h={h} other={other ?? ""} d={data} />
-        ) : tab === "practice" || tab === "revision" ? (
-          <Training
-            h={h}
-            revision={tab === "revision"}
-            version={version}
-            ready={status.state === "complete"}
-          />
-        ) : (
-          <Summary d={data} until={until} h={h} />
-        )}
-      </Suspense>
     </Clock.Provider>
   );
 }
-export function Wait({ error }: { error: Error | null }) {
-  return error ? (
-    <p role="alert">
-      {error.message} <button onClick={() => location.reload()}>Retry</button>
-    </p>
-  ) : (
-    <div className="skeleton">Loading…</div>
+
+function DashboardSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <Skeleton key={i} className="h-24 w-full" />
+        ))}
+      </div>
+      <Skeleton className="h-16 w-full" />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Skeleton className="h-72 w-full" />
+        <Skeleton className="h-72 w-full" />
+      </div>
+    </div>
   );
 }
+
+export function Wait({ error }: { error: Error | null }) {
+  return error ? (
+    <ErrorState message={error.message} onRetry={() => location.reload()} />
+  ) : (
+    <DashboardSkeleton />
+  );
+}
+
 export function Link({ p }: { p: Problem }) {
   const label =
     (p.contestId ?? p.problemsetName ?? "") + p.index + " · " + p.name;
@@ -229,258 +702,9 @@ export function Link({ p }: { p: Problem }) {
     <span>{label}</span>
   );
 }
-function Bars({
-  title,
-  values,
-}: {
-  title: string;
-  values: Record<string, number>;
-}) {
-  const list = Object.entries(values).sort((a, b) => b[1] - a[1]);
-  return (
-    <article>
-      <h3>{title}</h3>
-      <div className="bars">
-        {!list.length && "No observations"}
-        {list.map(([k, n]) => (
-          <div key={k}>
-            <span>{k}</span>
-            <meter value={n} max={list[0][1]} aria-label={k} />
-            <b>{num(n)}</b>
-          </div>
-        ))}
-      </div>
-    </article>
-  );
-}
-function Summary({ d, until, h }: { d: Overview; until: string; h: string }) {
-  const a = d.stats,
-    i = d.status.info,
-    r = d.ratings;
-  const ranks = r.map((x) => x.rank);
-  const months = Object.entries(a.monthly).sort().reverse();
-  const date = calendar(a.zone);
-  const end = until || date(Date.now() / 1000);
-  const days = Array.from({ length: 364 }, (_, i) => shift(end, i - 363));
-  const weak = a.skills.find((t) => t.score != null && t.score <= -3);
-  const latest = r.at(-1);
-  return (
-    <>
-      <div className="metrics">
-        {[
-          [
-            "Current rating",
-            i?.rating ?? "Unrated",
-            "Peak " + (i?.maxRating ?? "—") + " · " + (i?.maxRank ?? "—"),
-          ],
-          [
-            "Unique solves",
-            num(a.solved),
-            num(a.rated) + " rated · " + num(a.solved - a.rated) + " unrated",
-          ],
-          ["Submissions", num(a.total), num(a.accepted) + " accepted"],
-          [
-            "First try · lifetime",
-            a.lifetimeAttempted
-              ? Math.round((100 * a.lifetimeFirst) / a.lifetimeAttempted) + "%"
-              : "—",
-            num(a.lifetimeFirst) +
-              " of " +
-              num(a.lifetimeAttempted) +
-              " attempted",
-          ],
-          [
-            "Latest rating change",
-            latest
-              ? (latest.newRating > latest.oldRating ? "+" : "") +
-                (latest.newRating - latest.oldRating)
-              : "—",
-            r.length + " rated contests",
-          ],
-        ].map(([label, value, note]) => (
-          <article key={label}>
-            <span>{label}</span>
-            <strong>{value}</strong>
-            <small>{note}</small>
-          </article>
-        ))}
-      </div>
-      <div className="insight">
-        <div>
-          <div className="eyebrow">NEXT PRACTICE</div>
-          <h3>{weak ? "Revisit " + weak.tag : "Build a balanced session"}</h3>
-          <span>
-            {weak
-              ? weak.n -
-                weak.wins +
-                " of " +
-                weak.n +
-                " rated attempts unresolved · below the difficulty reference."
-              : a.median
-                ? "Median new solve " +
-                  a.median +
-                  ". Use recent results and your time budget to choose a range."
-                : "Limited rated evidence. Begin with a short exploratory set."}
-          </span>
-        </div>
-        <a
-          className="primary action"
-          href={
-            "/u/" +
-            h +
-            "/practice" +
-            (weak ? "?topic=" + encodeURIComponent(weak.tag) : "")
-          }
-        >
-          Plan session →
-        </a>
-      </div>
-      <p>
-        Selected history · {a.attempted} distinct attempted ·{" "}
-        {a.acceptedProblems} accepted · {a.solved} newly solved · {a.first}{" "}
-        first-try successes among {a.started} first attempts. Lifetime ·{" "}
-        {a.lifetimeSolved} unique solves.
-      </p>
-      <Charts d={d} />
-      <article>
-        <h3>
-          Submission activity{" "}
-          <small>
-            52 weeks ending {end} · {a.zone}
-          </small>
-        </h3>
-        <div className="scroll">
-          <div className="heat">
-            {days.map((day) => {
-              const n = a.activity[day] ?? 0;
-              return (
-                <div
-                  key={day}
-                  title={
-                    day +
-                    " · " +
-                    n +
-                    " submissions · " +
-                    (a.solving[day] ?? 0) +
-                    " first solves"
-                  }
-                  data-level={
-                    n === 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 10 ? 3 : 4
-                  }
-                />
-              );
-            })}
-          </div>
-        </div>
-        <p>
-          {Object.keys(a.activity).length} active dates in selection. Days are
-          inclusive. Pending today preserves yesterday’s run until local
-          midnight.
-        </p>
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Streak · {a.zone}</th>
-                <th>Current</th>
-                <th>Current dates</th>
-                <th>Best</th>
-                <th>Best dates</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[
-                ["Activity · any submission", a.streak],
-                ["Acceptance · any OK", a.acceptStreak],
-                ["New problem · first OK", a.solveStreak],
-              ].map((pair) => {
-                const label = String(pair[0]),
-                  s = pair[1] as typeof a.streak;
-                return (
-                  <tr key={label}>
-                    <td>{label}</td>
-                    <td>
-                      {s.current} · {s.state}
-                    </td>
-                    <td>{s.current ? s.start + " → " + s.end : "—"}</td>
-                    <td>{s.longest} days</td>
-                    <td>{s.longest ? s.bestStart + " → " + s.bestEnd : "—"}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </article>
-      <div className="columns">
-        <Bars title="Topics · unique solves" values={a.tags} />
-        <Bars title="Languages · submissions" values={a.languages} />
-        <Bars title="Languages · first solves" values={a.solveLanguages} />
-        <Bars title="Verdicts" values={a.verdicts} />
-        <Bars title="Participation · submissions" values={a.modes} />
-        <article>
-          <h3>Recent rating changes</h3>
-          {!r.length && <p>No rated contests.</p>}
-          {r
-            .slice(-5)
-            .reverse()
-            .map((c) => (
-              <p key={c.contestId}>
-                {date(c.ratingUpdateTimeSeconds)} · {c.contestName} ·{" "}
-                <b>
-                  {c.newRating - c.oldRating > 0 ? "+" : ""}
-                  {c.newRating - c.oldRating}
-                </b>
-              </p>
-            ))}
-        </article>
-        <article>
-          <h3>Contest record</h3>
-          <p>
-            {r.length} rated contests · {a.upsolved} practice solves after
-            official misses
-          </p>
-          {r.length > 0 && (
-            <>
-              <p>
-                Best rank #{Math.min(...ranks)} · Worst #{Math.max(...ranks)}
-              </p>
-              <p>First · {r[0].contestName}</p>
-              <p>Latest · {r.at(-1)?.contestName}</p>
-            </>
-          )}
-          <p>
-            {a.solved ? (a.tries / a.solved).toFixed(2) : "—"} attempts per
-            solve through first acceptance
-          </p>
-        </article>
-        <article>
-          <h3>Monthly first solves</h3>
-          <div className="scroll limited">
-            <table>
-              <thead>
-                <tr>
-                  <th>Month</th>
-                  <th>Solved</th>
-                  <th>Mean rated difficulty</th>
-                </tr>
-              </thead>
-              <tbody>
-                {months.map(([m, v]) => (
-                  <tr key={m}>
-                    <td>{m}</td>
-                    <td>{v.count}</td>
-                    <td>{v.rated ? Math.round(v.sum / v.rated) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </article>
-      </div>
-    </>
-  );
-}
+
+/* --- Un-redesigned tabs preserved in scoped .legacy-view until Phase 4-5 --- */
+
 function Skills({ a, h }: { a: Overview["stats"]; h: string }) {
   const [search, filter] = useState(""),
     [order, sort] = useState("Index");
@@ -574,6 +798,7 @@ function Skills({ a, h }: { a: Overview["stats"]; h: string }) {
     </article>
   );
 }
+
 function Rows({ rows }: { rows: Sub[] }) {
   const zone = useContext(Clock);
   return (
@@ -618,6 +843,7 @@ function Rows({ rows }: { rows: Sub[] }) {
     </div>
   );
 }
+
 function History({
   prefix,
   version,
@@ -696,6 +922,7 @@ function History({
     </article>
   );
 }
+
 function Contests({
   d,
   h,
@@ -924,8 +1151,9 @@ function Contests({
     </article>
   );
 }
+
 function Compare({ h, other, d }: { h: string; other: string; d: Overview }) {
-  const valid = /^[\w.-]{1,24}$/.test(other) && /[a-z0-9]/i.test(other);
+  const valid = isValidHandle(other);
   const { data: s, error } = useProfile(valid ? other : "");
   const result = useData<Overview>(
     other + "/overview?" + new URLSearchParams({ zone: d.stats.zone }),
@@ -937,8 +1165,11 @@ function Compare({ h, other, d }: { h: string; other: string; d: Overview }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          location.href =
-            "/compare/" + h + "/" + new FormData(e.currentTarget).get("peer");
+          const peer = String(new FormData(e.currentTarget).get("peer")).trim();
+          if (isValidHandle(peer)) {
+            recordRecentHandle(peer);
+            navigate("/compare/" + h + "/" + peer);
+          }
         }}
       >
         <input
@@ -967,6 +1198,7 @@ function Compare({ h, other, d }: { h: string; other: string; d: Overview }) {
     </>
   );
 }
+
 function Duel({ a, b }: { a: Overview; b: Overview }) {
   const labels = [a, b].map((d) => d.status.info?.handle);
   const ratings = new Map(b.ratings.map((r) => [r.contestId, r]));
@@ -1004,7 +1236,9 @@ function Duel({ a, b }: { a: Overview; b: Overview }) {
           )
           .join(" · ")}
       </p>
-      <Charts d={a} peer={b} />
+      <div className="mb-4">
+        <Charts d={a} peer={b} />
+      </div>
       <div className="columns">
         <article>
           <h3>Unique solves by difficulty and tag</h3>
@@ -1048,6 +1282,7 @@ function Duel({ a, b }: { a: Overview; b: Overview }) {
     </>
   );
 }
+
 function Peers({ h, d }: { h: string; d: Overview }) {
   const { data, error } = useData<Awaited<ReturnType<typeof peers>>>(
     h + "/peers?" + new URLSearchParams({ zone: d.stats.zone }),

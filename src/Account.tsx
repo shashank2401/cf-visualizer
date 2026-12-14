@@ -2,47 +2,50 @@ import {
   createContext,
   useContext,
   useEffect,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { UserRound, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  Download,
+  ExternalLink,
+  LogOut,
+  ShieldCheck,
+  UserRound,
+} from "lucide-react";
 import type { Account } from "../server/auth";
-import { normalizeZone, zones } from "./calendar";
+import { normalizeZone } from "./calendar";
 import { load } from "./data";
+import { BrandMark } from "./components/BrandMark";
+import { ZonePicker } from "./components/ZonePicker";
+import { Button } from "./components/ui/button";
+import { Input } from "./components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/dialog";
+
 type Session = { user: Account | null; enabled: boolean };
 export const Identity = createContext<Session | undefined>(undefined);
 export const Clock = createContext("UTC");
-const local =
-  normalizeZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? "UTC";
+
 export function Zone({
   value,
   set,
+  className,
 }: {
   value: string;
   set: (zone: string) => void;
+  className?: string;
 }) {
-  const safe = normalizeZone(value) ?? "UTC";
-  return (
-    <select
-      aria-label="Timezone"
-      value={safe}
-      onChange={(e) => set(e.target.value)}
-    >
-      {zones.map((z) => (
-        <option key={z} value={z}>
-          {(z === local ? "Local · " : "") +
-            (z === "Etc/GMT-3"
-              ? "CF calendar · UTC+3"
-              : z === "Asia/Kolkata"
-                ? "IST · Kolkata"
-                : z)}
-        </option>
-      ))}
-    </select>
-  );
+  return <ZonePicker value={value} set={set} className={className} />;
 }
+
 export async function privateRequest<T>(
   user: Account,
   path: string,
@@ -62,6 +65,7 @@ export async function privateRequest<T>(
   if (!res.ok) throw Error((await res.json()).error || "Save failed");
   return res.json();
 }
+
 export function IdentityProvider({ children }: { children: ReactNode }) {
   const { data, error, refetch } = useQuery({
     queryKey: ["account"],
@@ -100,20 +104,31 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     </Identity.Provider>
   );
 }
+
 export function AccountMenu() {
   const session = useContext(Identity);
-  const dialog = useRef<HTMLDialogElement>(null);
   const user = session?.user;
-  const [zone, setZone] = useState(useContext(Clock));
-  const [message, set] = useState("");
-  const [confirm, change] = useState("");
+  const clockZone = useContext(Clock);
+  const [open, setOpen] = useState(false);
+  const [zone, setZone] = useState(clockZone);
+  const [message, setMessage] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [dangerOpen, setDangerOpen] = useState(false);
   const failed = location.search.includes("signin=failed");
+
   useEffect(() => {
-    if (failed || (user && location.search.includes("account=1")))
-      dialog.current?.showModal();
+    setZone(clockZone);
+  }, [clockZone]);
+
+  useEffect(() => {
+    if (failed || (user && location.search.includes("account=1"))) {
+      setOpen(true);
+    }
   }, [user, failed]);
+
   async function send(path: string, method: string, data?: unknown) {
     if (!user) return;
+    setMessage("");
     try {
       await privateRequest(user, path, method, data);
       const chan = new BroadcastChannel("cf-account");
@@ -121,124 +136,212 @@ export function AccountMenu() {
       chan.close();
       location.replace("/");
     } catch (e) {
-      set((e as Error).message);
+      setMessage((e as Error).message);
     }
   }
+
   return (
     <>
-      <button onClick={() => dialog.current?.showModal()}>
-        <UserRound size={16} />
-        {user ? "Account" : "Guest"}
-      </button>
-      <dialog ref={dialog} aria-label="Personal workspace">
-        <button
-          className="close"
-          aria-label="Close"
-          onClick={() => dialog.current?.close()}
-        >
-          <X size={16} />
-        </button>
-        <div className="eyebrow">CF INTELLIGENCE</div>
-        <h2>
-          {user
-            ? user.preferred
-              ? "Account settings"
-              : "Set up your workspace"
-            : "Your training workspace"}
-        </h2>
-        {message && <p role="alert">{message}</p>}
-        {!user ? (
-          <>
-            <p>
-              Sign in to sync your sessions, mistake journal and revision
-              history across devices. Public analytics stay open to everyone.
-            </p>
-            {failed && (
-              <p role="alert">
-                Sign-in was cancelled or could not be verified. Please try
-                again.
-              </p>
-            )}
-            {session?.enabled ? (
-              <a className="google" href="/api/auth/google">
-                Continue with Google
-              </a>
-            ) : (
-              <p className="notice">
-                Google sign-in is unavailable on this server.
-              </p>
-            )}
-            <button onClick={() => dialog.current?.close()}>
-              Continue as guest
-            </button>
-          </>
-        ) : (
-          <>
-            <p>
-              Your Google sign-in grants access to your private workspace. Your
-              preferred Codeforces handle is public and unverified.
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send("settings", "PUT", {
-                  preferred:
-                    String(
-                      new FormData(e.currentTarget).get("handle"),
-                    ).trim() || null,
-                  zone,
-                });
-              }}
-            >
-              <input
-                name="handle"
-                placeholder="Preferred Codeforces handle"
-                aria-label="Preferred handle"
-                maxLength={24}
-                defaultValue={user.preferred ?? ""}
-              />
-              <Zone value={zone} set={setZone} />
-              <button className="primary">Save settings</button>
-            </form>
-            {user.preferred && (
-              <p>
-                <a
-                  className="accent"
-                  href={"/u/" + user.preferred + "/practice"}
-                >
-                  Open training for {user.preferred} →
-                </a>
-              </p>
-            )}
-            <div className="filters">
-              <button onClick={() => send("logout", "POST")}>Sign out</button>
-              <button onClick={() => send("revoke", "POST")}>
-                Sign out everywhere
-              </button>
-              <a href="/api/private/export">Export my data</a>
+      <Button
+        size="sm"
+        variant={user ? "default" : "default"}
+        onClick={() => setOpen(true)}
+      >
+        <UserRound className="h-3.5 w-3.5 text-muted" />
+        <span>{user ? "Account" : "Guest"}</span>
+      </Button>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent aria-label="Personal workspace">
+          <DialogHeader>
+            <div className="flex items-center gap-2 text-xs font-mono text-muted mb-1">
+              <BrandMark className="h-4 w-4" />
+              <span>CF INTELLIGENCE</span>
             </div>
-            <details>
-              <summary>Delete account</summary>
-              <p>
-                This permanently deletes private sessions and notes. Shared
-                Codeforces analytics and browser guest data stay. Type DELETE to
-                confirm.
-              </p>
-              <input
-                aria-label="Confirm deletion"
-                value={confirm}
-                onChange={(e) => change(e.target.value)}
-              />
-              <button
-                disabled={confirm !== "DELETE"}
-                onClick={() => send("account", "DELETE", { confirm })}
+            <DialogTitle>
+              {user
+                ? user.preferred
+                  ? "Account settings"
+                  : "Set up your workspace"
+                : "Personal training workspace"}
+            </DialogTitle>
+            <DialogDescription>
+              {user
+                ? "Your Google sign-in grants access to your private workspace. Your preferred Codeforces handle is public and unverified."
+                : "Sign in to sync your practice sessions, mistake journal, and revision schedule across devices. Public analytics stay open to everyone."}
+            </DialogDescription>
+          </DialogHeader>
+
+          {message && (
+            <div
+              role="alert"
+              className="mt-4 rounded-md border border-negative/30 bg-negative-soft px-3 py-2 text-xs text-fg"
+            >
+              {message}
+            </div>
+          )}
+
+          {!user ? (
+            <div className="mt-5 space-y-3">
+              {failed && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-negative/30 bg-negative-soft px-3 py-2 text-xs text-fg"
+                >
+                  Sign-in was cancelled or could not be verified. Please try
+                  again.
+                </div>
+              )}
+              {session?.enabled ? (
+                <a
+                  href="/api/auth/google"
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-md border border-border-strong bg-white px-4 text-sm font-medium text-zinc-900 shadow-2xs transition-colors hover:bg-zinc-50"
+                >
+                  <ShieldCheck className="h-4 w-4 text-teal-700" />
+                  Continue with Google
+                </a>
+              ) : (
+                <div className="rounded-md border border-border bg-surface px-3 py-2.5 text-xs text-muted">
+                  Google sign-in is unavailable on this server. Guest mode
+                  remains fully functional using local browser storage.
+                </div>
+              )}
+              <Button
+                variant="secondary"
+                className="w-full"
+                onClick={() => setOpen(false)}
               >
-                Permanently delete
-              </button>
-            </details>
-          </>
-        )}
-      </dialog>
+                Continue as guest
+              </Button>
+            </div>
+          ) : (
+            <div className="mt-5 space-y-5">
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void send("settings", "PUT", {
+                    preferred:
+                      String(
+                        new FormData(e.currentTarget).get("handle"),
+                      ).trim() || null,
+                    zone,
+                  });
+                }}
+              >
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="acct-preferred-handle"
+                    className="block text-xs font-medium text-fg-secondary"
+                  >
+                    Preferred handle
+                  </label>
+                  <Input
+                    id="acct-preferred-handle"
+                    name="handle"
+                    placeholder="Preferred Codeforces handle"
+                    aria-label="Preferred handle"
+                    maxLength={24}
+                    defaultValue={user.preferred ?? ""}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-fg-secondary">
+                    Default calendar timezone
+                  </span>
+                  <ZonePicker
+                    value={zone}
+                    set={setZone}
+                    className="h-9 w-full"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <Button type="submit" variant="primary" size="sm">
+                    Save settings
+                  </Button>
+                  {user.preferred && (
+                    <a
+                      href={"/u/" + user.preferred + "/practice"}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                    >
+                      Open training for {user.preferred}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              </form>
+
+              <div className="border-t border-border pt-4">
+                <div className="mb-2.5 font-mono text-[11px] font-medium uppercase tracking-wider text-muted">
+                  Sessions & Data
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => send("logout", "POST")}
+                  >
+                    <LogOut className="h-3.5 w-3.5 text-muted" />
+                    Sign out
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => send("revoke", "POST")}
+                  >
+                    Sign out everywhere
+                  </Button>
+                  <Button size="sm" variant="ghost" asChild>
+                    <a href="/api/private/export">
+                      <Download className="h-3.5 w-3.5" />
+                      Export my data
+                    </a>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="rounded-md border border-border bg-surface/50 p-3">
+                <button
+                  type="button"
+                  onClick={() => setDangerOpen((v) => !v)}
+                  className="flex w-full items-center justify-between text-xs font-medium text-negative cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Delete account
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${dangerOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+                {dangerOpen && (
+                  <div className="mt-3 space-y-2.5 border-t border-border pt-3">
+                    <p className="text-xs leading-relaxed text-muted">
+                      This permanently deletes private sessions and notes.
+                      Shared Codeforces analytics and browser guest data stay.
+                      Type <span className="font-mono font-semibold text-fg">DELETE</span> to confirm.
+                    </p>
+                    <Input
+                      aria-label="Confirm deletion"
+                      placeholder="Type DELETE"
+                      value={confirm}
+                      onChange={(e) => setConfirm(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={confirm !== "DELETE"}
+                      onClick={() => send("account", "DELETE", { confirm })}
+                    >
+                      Permanently delete
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
