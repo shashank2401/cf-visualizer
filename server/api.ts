@@ -2,7 +2,9 @@ import { settings } from "./workspace.ts";
 import { createHash } from "node:crypto";
 import { BoundedCache } from "./cache.ts";
 let idle = false;
-export function setIdle(value:boolean){idle=value}
+export function setIdle(value: boolean) {
+  idle = value;
+}
 export let heartbeat = 0;
 export let cooldownUntil = 0;
 export let workerEnabled = false;
@@ -15,6 +17,7 @@ export function setCooldown(until: number) {
 export function setWorkerEnabled(enabled: boolean) {
   workerEnabled = enabled;
 }
+import { github } from "./github.ts";
 import { auth, google } from "./auth.ts";
 import { calendar, normalizeZone } from "../src/calendar.ts";
 import { peers } from "./peers.ts";
@@ -100,9 +103,7 @@ async function cachedCatalog(): Promise<Problem[]> {
   return items;
 }
 function clientKey(ip: string) {
-  return (
-    "ip:" + createHash("sha256").update(ip).digest("hex").slice(0, 16)
-  );
+  return "ip:" + createHash("sha256").update(ip).digest("hex").slice(0, 16);
 }
 async function status(h: string) {
   const [r] =
@@ -119,7 +120,8 @@ async function status(h: string) {
     };
   return {
     state: r.state as string,
-    deferredUntil: cooldownUntil>Date.now()? new Date(cooldownUntil).toISOString():null,
+    deferredUntil:
+      cooldownUntil > Date.now() ? new Date(cooldownUntil).toISOString() : null,
     partial: !r.updated && r.progress > 0,
     coverage: "public API only",
     retryable: r.state === "failed" && !r.cooldown,
@@ -197,7 +199,8 @@ export async function app(
   serve = false,
   provider = google(),
   trustProxy: TrustProxy = config.TRUST_PROXY,
-  wake?:()=>void,
+  wake?: () => void,
+  gh = github(),
 ) {
   const api = Fastify({
     logger: serve,
@@ -225,8 +228,7 @@ export async function app(
           ? Number(e.statusCode)
           : 500;
     const unsupportedZone =
-      e instanceof z.ZodError &&
-      e.issues.some((i) => i.path.includes("zone"));
+      e instanceof z.ZodError && e.issues.some((i) => i.path.includes("zone"));
     reply.code(code).send({
       error:
         code === 413
@@ -244,18 +246,25 @@ export async function app(
                     : "Request failed. Try again later.",
     });
   });
-  await api.register(async (scoped) => auth(scoped, provider));
-  api.get("/api/live",{config:{rateLimit:false}},async()=>({live:true}));
+  await api.register(async (scoped) => auth(scoped, provider, gh));
+  api.get("/api/live", { config: { rateLimit: false } }, async () => ({
+    live: true,
+  }));
   api.get("/api/health", async (_, reply) => {
     const now = Date.now();
     const inCooldown = cooldownUntil > now;
-    const worker = idle && workerEnabled ? (inCooldown?"cooldown":"idle") : !heartbeat
-      ? "inactive"
-      : now - heartbeat >= 90000
-        ? "delayed"
-        : inCooldown
+    const worker =
+      idle && workerEnabled
+        ? inCooldown
           ? "cooldown"
-          : "running";
+          : "idle"
+        : !heartbeat
+          ? "inactive"
+          : now - heartbeat >= 90000
+            ? "delayed"
+            : inCooldown
+              ? "cooldown"
+              : "running";
     const cooldownField = inCooldown
       ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
       : {};
@@ -277,7 +286,8 @@ export async function app(
       });
     }
     const ready =
-      worker === "idle" || worker === "running" ||
+      worker === "idle" ||
+      worker === "running" ||
       worker === "cooldown" ||
       (!workerEnabled && worker === "inactive");
     const payload = {
@@ -313,8 +323,8 @@ export async function app(
     },
   );
   api.get("/api/:h/status", async (req) => {
-    const s=await status(params.parse(req.params).h);
-    if(s.state==="queued"||s.state==="syncing") wake?.();
+    const s = await status(params.parse(req.params).h);
+    if (s.state === "queued" || s.state === "syncing") wake?.();
     return s;
   });
   api.get("/api/:h/overview", async (req) =>

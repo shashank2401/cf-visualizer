@@ -2,9 +2,7 @@ import { isIP } from "node:net";
 import postgres from "postgres";
 import { z } from "zod";
 export type TrustProxy =
-  | boolean
-  | string[]
-  | ((address: string, hop: number) => boolean);
+  boolean | string[] | ((address: string, hop: number) => boolean);
 const proxyKeywords = new Set(["loopback", "linklocal", "uniquelocal"]);
 export function parseTrustProxy(raw?: string): TrustProxy {
   const value = (raw ?? "").trim();
@@ -31,8 +29,7 @@ export function parseTrustProxy(raw?: string): TrustProxy {
     if (extra !== undefined || !ipType)
       throw Error("Invalid TRUST_PROXY entry: " + item);
     if (mask !== undefined) {
-      if (!/^\d+$/.test(mask))
-        throw Error("Invalid TRUST_PROXY CIDR: " + item);
+      if (!/^\d+$/.test(mask)) throw Error("Invalid TRUST_PROXY CIDR: " + item);
       const bits = Number(mask);
       const maxBits = ipType === 4 ? 32 : 128;
       if (bits < 0 || bits > maxBits)
@@ -62,15 +59,16 @@ export const config = z
       .transform((v) => parseTrustProxy(v)),
   })
   .parse(process.env);
-const production=process.env.NODE_ENV==="production";
-if(production && !process.env.DATABASE_URL) throw Error("DATABASE_URL required");
-const database=new URL(config.DATABASE_URL);
-if(production) {
+const production = process.env.NODE_ENV === "production";
+if (production && !process.env.DATABASE_URL)
+  throw Error("DATABASE_URL required");
+const database = new URL(config.DATABASE_URL);
+if (production) {
   // Never let libpq query options downgrade certificate verification.
-  database.search="";
+  database.search = "";
 }
 export const sql = postgres(database.href, {
-  ...(production ? { ssl:{rejectUnauthorized:true} } : {}),
+  ...(production ? { ssl: { rejectUnauthorized: true } } : {}),
   idle_timeout: 20,
   connection: process.env.VITEST ? { search_path: "cf_test" } : {},
   max: 4,

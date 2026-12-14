@@ -240,19 +240,31 @@ export function Landing({
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <Lock className="h-3.5 w-3.5 text-muted" />
-                {session?.user
-                  ? "Signed in · private training synced"
-                  : session?.enabled
-                    ? "Optional Google sign-in for cross-device sync"
-                    : "Public Codeforces API · no scraping"}
+                {session?.user ? (
+                  "Signed in · private training synced"
+                ) : session?.enabled ? (
+                  <>
+                    Sign in with{" "}
+                    {session.github && (
+                      <a className="underline" href="/api/auth/github">
+                        GitHub
+                      </a>
+                    )}
+                    {session.github && session.google && " or "}
+                    {session.google && (
+                      <a className="underline" href="/api/auth/google">
+                        Google
+                      </a>
+                    )}
+                  </>
+                ) : (
+                  "Public Codeforces API · no scraping"
+                )}
               </span>
             </div>
           </div>
 
-          <WorkspacePreview
-            tab={previewTab}
-            onSelectTab={setPreviewTab}
-          />
+          <WorkspacePreview tab={previewTab} onSelectTab={setPreviewTab} />
         </section>
 
         <section

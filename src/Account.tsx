@@ -30,7 +30,12 @@ import {
   DialogTitle,
 } from "./components/ui/dialog";
 
-type Session = { user: Account | null; enabled: boolean };
+type Session = {
+  user: Account | null;
+  enabled: boolean;
+  github: boolean;
+  google: boolean;
+};
 export const Identity = createContext<Session | undefined>(undefined);
 export const Clock = createContext("UTC");
 
@@ -167,7 +172,7 @@ export function AccountMenu() {
             </DialogTitle>
             <DialogDescription>
               {user
-                ? "Your Google sign-in grants access to your private workspace. Your preferred Codeforces handle is public and unverified."
+                ? "Your sign-in grants access to your private workspace. Your preferred Codeforces handle is public and unverified."
                 : "Sign in to sync your practice sessions, mistake journal, and revision schedule across devices. Public analytics stay open to everyone."}
             </DialogDescription>
           </DialogHeader>
@@ -192,7 +197,16 @@ export function AccountMenu() {
                   again.
                 </div>
               )}
-              {session?.enabled ? (
+              {session?.github && (
+                <a
+                  href="/api/auth/github"
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-zinc-900 text-sm font-medium text-white border border-border-strong hover:bg-zinc-800"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  Continue with GitHub
+                </a>
+              )}
+              {session?.google && (
                 <a
                   href="/api/auth/google"
                   className="flex h-10 w-full items-center justify-center gap-2 rounded-md border border-border-strong bg-white px-4 text-sm font-medium text-zinc-900 shadow-2xs transition-colors hover:bg-zinc-50"
@@ -200,10 +214,11 @@ export function AccountMenu() {
                   <ShieldCheck className="h-4 w-4 text-teal-700" />
                   Continue with Google
                 </a>
-              ) : (
+              )}
+              {!session?.enabled && (
                 <div className="rounded-md border border-border bg-surface px-3 py-2.5 text-xs text-muted">
-                  Google sign-in is unavailable on this server. Guest mode
-                  remains fully functional using local browser storage.
+                  Sign-in is unavailable on this server. Guest mode remains
+                  fully functional using local browser storage.
                 </div>
               )}
               <Button
@@ -278,17 +293,11 @@ export function AccountMenu() {
                   Sessions & Data
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() => send("logout", "POST")}
-                  >
+                  <Button size="sm" onClick={() => send("logout", "POST")}>
                     <LogOut className="h-3.5 w-3.5 text-muted" />
                     Sign out
                   </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => send("revoke", "POST")}
-                  >
+                  <Button size="sm" onClick={() => send("revoke", "POST")}>
                     Sign out everywhere
                   </Button>
                   <Button size="sm" variant="ghost" asChild>
@@ -319,7 +328,11 @@ export function AccountMenu() {
                     <p className="text-xs leading-relaxed text-muted">
                       This permanently deletes private sessions and notes.
                       Shared Codeforces analytics and browser guest data stay.
-                      Type <span className="font-mono font-semibold text-fg">DELETE</span> to confirm.
+                      Type{" "}
+                      <span className="font-mono font-semibold text-fg">
+                        DELETE
+                      </span>{" "}
+                      to confirm.
                     </p>
                     <Input
                       aria-label="Confirm deletion"

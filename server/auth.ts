@@ -1,8 +1,9 @@
+import { github, githubIssuer, githubCallback } from "./github.ts";
 import * as oidc from "openid-client";
 import cookie from "@fastify/cookie";
 import { createHash, randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { sql, UserError } from "./db.ts";
 import { handle } from "./cf.ts";
@@ -37,11 +38,7 @@ const writePolicy = {
 const strictPolicy = {
   config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
 };
-export function google(
-  id = process.env.GOOGLE_CLIENT_ID,
-  secret = process.env.GOOGLE_CLIENT_SECRET,
-) {
-  if (!id || !secret) return;
+function validateOrigin() {
   if (!process.env.APP_ORIGIN && process.env.NODE_ENV === "production")
     throw Error("APP_ORIGIN required");
   if (
@@ -51,6 +48,37 @@ export function google(
         !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)))
   )
     throw Error("Invalid APP_ORIGIN");
+}
+async function finishLogin(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  issuer: string,
+  subject: string,
+) {
+  const fresh = token();
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${subject}))`;
+    let [identity] =
+      await tx`select account from identities where issuer=${issuer} and subject=${subject}`;
+    if (!identity) {
+      const [created] =
+        await tx`insert into accounts default values returning id`;
+      [identity] =
+        await tx`insert into identities values(${issuer},${subject},${created.id}) returning account`;
+    }
+    await tx`delete from sessions where digest=${digest(req)}`;
+    await tx`insert into sessions(digest,account,csrf) values(${hash(fresh)},${identity.account},${token()})`;
+  });
+  return reply
+    .setCookie(sid, fresh, { ...options, maxAge: 14 * 86400 })
+    .redirect("/?account=1");
+}
+export function google(
+  id = process.env.GOOGLE_CLIENT_ID,
+  secret = process.env.GOOGLE_CLIENT_SECRET,
+) {
+  if (!id || !secret) return;
+  validateOrigin();
   const config = new oidc.Configuration(
     {
       issuer,
@@ -82,7 +110,12 @@ async function session(req: FastifyRequest) {
   };
 }
 const profileKey = z.object({ h: handle });
-export async function auth(api: FastifyInstance, provider = google()) {
+export async function auth(
+  api: FastifyInstance,
+  provider = google(),
+  gh = github(),
+) {
+  if (gh) validateOrigin();
   await api.register(cookie);
   api.addHook("onRequest", async (req, reply) => {
     if (req.url.startsWith("/api/auth/") || req.url.startsWith("/api/private/"))
@@ -93,11 +126,65 @@ export async function auth(api: FastifyInstance, provider = google()) {
   api.get("/api/auth/session", async (req) => {
     const user = await session(req);
     return {
-      enabled: !!provider,
+      enabled: !!provider || !!gh,
+      google: !!provider,
+      github: !!gh,
       user: user
         ? { preferred: user.preferred, zone: user.zone, csrf: user.csrf }
         : null,
     };
+  });
+  api.get("/api/auth/github", policy, async (_, reply) => {
+    if (!gh)
+      return reply.code(503).send({ error: "GitHub sign-in is unavailable." });
+    const browser = token(),
+      verifier = oidc.randomPKCECodeVerifier(),
+      state = oidc.randomState();
+    await sql`delete from signins where expires<=now()`;
+    await sql`delete from sessions where expires<=now()`;
+    // Bind the browser secret to this provider without changing the signins schema.
+    await sql`insert into signins(digest,state,nonce,verifier) values(${hash("github:" + browser)},${state},${token()},${verifier})`;
+    const query = new URLSearchParams({
+      client_id: gh.id,
+      redirect_uri: origin + githubCallback,
+      state,
+      scope: "",
+      code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
+      code_challenge_method: "S256",
+    });
+    return reply
+      .setCookie(flow, browser, { ...options, maxAge: 600 })
+      .redirect(githubIssuer + "/login/oauth/authorize?" + query);
+  });
+  api.get(githubCallback, policy, async (req, reply) => {
+    reply.clearCookie(flow, options);
+    const fail = () => reply.redirect("/?signin=failed");
+    if (!gh || !req.cookies[flow]) return fail();
+    try {
+      const [row] =
+        await sql`delete from signins where digest=${hash("github:" + req.cookies[flow])} and expires>now() returning *`;
+      const url = new URL(req.url, origin);
+      const q = url.searchParams;
+      if (
+        !row ||
+        url.origin !== origin ||
+        url.pathname !== githubCallback ||
+        q.has("error") ||
+        q.getAll("state").length !== 1 ||
+        q.get("state") !== row.state ||
+        q.getAll("code").length !== 1 ||
+        !q.get("code")
+      )
+        return fail();
+      const subject = await gh.subject(
+        q.get("code")!,
+        row.verifier,
+        origin + githubCallback,
+      );
+      return await finishLogin(req, reply, githubIssuer, subject);
+    } catch {
+      return fail();
+    }
   });
   api.get("/api/auth/google", policy, async (_, reply) => {
     if (!provider)
@@ -146,23 +233,7 @@ export async function auth(api: FastifyInstance, provider = google()) {
         (claims.azp && claims.azp !== provider.clientMetadata().client_id)
       )
         return fail();
-      const fresh = token();
-      await sql.begin(async (tx) => {
-        await tx`select pg_advisory_xact_lock(hashtext(${claims.sub}))`;
-        let [identity] =
-          await tx`select account from identities where issuer=${issuer} and subject=${claims.sub}`;
-        if (!identity) {
-          const [created] =
-            await tx`insert into accounts default values returning id`;
-          [identity] =
-            await tx`insert into identities values(${issuer},${claims.sub},${created.id}) returning account`;
-        }
-        await tx`delete from sessions where digest=${digest(req)}`;
-        await tx`insert into sessions(digest,account,csrf) values(${hash(fresh)},${identity.account},${token()})`;
-      });
-      return reply
-        .setCookie(sid, fresh, { ...options, maxAge: 14 * 86400 })
-        .redirect("/?account=1");
+      return await finishLogin(req, reply, issuer, claims.sub);
     } catch {
       return fail();
     }
