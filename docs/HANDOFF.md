@@ -21,45 +21,47 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
 
 ## Evidence and release status
 
-- **Verified during Iteration 3 remediation, 2026-12-14.** All 18 confirmed findings from
-  [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) were addressed across four focused local commits on
-  `v2-development` (`3e99c8d`, `2616ac1`, `9fb8d4b`, `21bea4d`; see [REMEDIATION.md](REMEDIATION.md)):
-  **16 fixed**, **2 partially fixed with explicit low-priority deferrals** (`AUD-16` bare-GET export link
-  compatibility, `AUD-18` keyset cursor pagination). All 4 High code-level launch blockers (`AUD-01`–`AUD-04`)
-  are resolved with permanent regression tests.
-- **Fresh local validation (all PASS):** `pnpm install --frozen-lockfile`, repeat `pnpm migrate`
-  (6 transactional migrations `schema.sql` through `006-hardening.sql`), `pnpm lint`, `pnpm typecheck`,
-  `pnpm test` (**38/38** passed across 6 files), `pnpm build` (`1.81 s`), `pnpm e2e` (**5/5** passed in
-  `17.7 s`), and `pnpm audit` (`No known vulnerabilities found`). Verified `shashank2401` parity
-  (`2,209` submissions, `1,054` OKs, `1,012` solves, UTC `24/19/19`, UTC+3 `32/28/28`, IST `41/41/41`,
-  `Asia/Calcutta` filtered query `HTTP 200`) and local latency gains (warm `/overview` `68.3 ms → 3.5 ms`,
-  warm `/compare` `132.1 ms → 19.9 ms`, warm `/practice` `172.6 ms → 99.3 ms`, 20-peer cohort `9.8 ms`).
-- **Pre-publication verification, 2026-12-14.** Refined `AUD-04` (`server/cf.ts`) to remove the 1-hour
-  `MAX_COOLDOWN_MS` truncation so legitimate multi-hour `Retry-After` deadlines (e.g., 24 h) are preserved
-  exact without premature requests while individual scheduling waits remain bounded (`<= 15 s` inline,
-  `<= 1 s` worker ticks) and Date-overflowing values are rejected. Audited all unpublished commits and
-  historical diffs (`047f894..HEAD`) for secrets, credentials, private data, and sensitive unresolved
-  details: clean. Re-verified `pnpm lint`, `pnpm typecheck`, `pnpm test` (`38/38`), and `git diff --check`.
-- **CI setup fix (`ab6fe73`).** Reordered `pnpm/action-setup@v5` before `actions/setup-node@v5` in
-  [ci.yml](../.github/workflows/ci.yml) so `setup-node`'s default package-manager cache finds `pnpm`.
-- **Remaining operational launch gates:** Real Google OAuth round-trip behind HTTPS, production
-  single-replica Node 24 + PostgreSQL 16 hosting with verified `TRUST_PROXY` topology, removal/replacement
-  of incompatible `vercel.json`, and a tested `pg_dump`/`pg_restore` drill. Do not claim full production
-  readiness until these gates pass.
+- **Iteration 3 remediation & remote CI verified (2026-12-14).** Remote `origin/v2-development` at
+  `e1bf803ce15e2f9b0a0c3ff88c20d70cbeeabf02` passed all GitHub Actions checks in run `49193027241`
+  (including sequential Vitest execution across `cf_test`, `38/38` Vitest tests, `5/5` Playwright tests,
+  lint, typecheck, build, and `pnpm audit`). All 18 findings from [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md)
+  were addressed (`16` fixed, `2` low-severity items partially deferred; see [REMEDIATION.md](REMEDIATION.md)).
+- **Independent final verification completed (2026-12-14, see [FINAL_REVIEW.md](FINAL_REVIEW.md)).**
+  Reviewed the full `047f894..e1bf803` diff (`33` files) and ran fresh targeted checks against `cf_test`.
+  **Verdict: CONDITIONALLY READY for initial small-scale public launch.** Zero Critical or High code-level
+  defects remain. Identified **1 Medium code defect (`FR-01`)** introduced by caching (`overviewCache` in
+  `server/api.ts` omits current civil date and TTL, serving stale streaks across midnight rollovers; 1-line
+  fix recommended before wider launch) and **3 Low non-blocking defects (`FR-02`–`FR-04`)** (`/api/health`
+  returning HTTP `200` when `workerEnabled` & `worker: "inactive"`, +8.7% `jsonb::text` quota accounting
+  asymmetry, non-snapshot export truncation edge case).
+- **Deployment & UI redesign plans completed (2026-12-14).**
+  - [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md): Verified December 2026 provider pricing and limits. Recommends
+    a single **Hetzner Cloud `CX23`** VPS (`€5.99/mo`, 4 GB RAM, Docker Compose + Caddy TLS) + **Cloudflare R2**
+    free tier (`$0`, 10 GB) for encrypted nightly `pg_dump` backups (~`$7.50/mo` incl. domain), with **Fly.io**
+    (`~$5.70/mo` net after `$5` credit for 1 GB Machine + Managed Postgres Developer) as the lowest-ops PaaS
+    alternative. Explains why serverless free DBs (Neon/Prisma/Render) fail under the 1-second worker poll.
+  - [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md): Recommends **Tailwind CSS v4 + selective shadcn/ui (Radix)
+    + existing Lucide React + existing Recharts v3** (rejects Tremor to avoid overlapping libraries) in a
+    5-phase Linear/Vercel/GitHub-inspired rollout preserving all backend APIs and E2E hooks.
+- **Remaining operational launch gates:** Real Google OAuth round-trip behind HTTPS with an owned domain,
+  single-replica Node 24 + PostgreSQL 16 staging deployment with verified `TRUST_PROXY` client IP isolation,
+  removal of incompatible `vercel.json`, and an executed `pg_dump`/`pg_restore` drill with least-privilege
+  DB roles.
 
 ## Priorities in order
 
-1. Review local commits on `v2-development`, approve push, and verify remote GitHub Actions passes all steps.
-2. Provision a single-replica Node 24 + managed PostgreSQL 16 staging environment behind TLS, configure
-   `TRUST_PROXY` to match the reverse proxy, verify real client IP isolation, and retire/replace `vercel.json`.
-3. Configure a dedicated Google Cloud Web OAuth client and test the full real sign-in lifecycle (two
-   accounts on the same handle, `__Host-` HTTPS cookies, guest import, export, revocation, and deletion).
-4. Execute the `pg_dump`/`pg_restore` backup drill in [SECURITY.md](SECURITY.md) with least-privilege DB roles
-   and run bounded multi-user concurrency/load checks against staging.
-5. Deploy to production only after explicit approval and passing all gates above.
+1. Apply the small pre-launch fix commit for `FR-01` (civil date + TTL in `overviewCache`) and `FR-02`
+   (HTTP `503` on unready/DB-down `/api/health`) plus regression tests, and prepare deployment files
+   (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy` page, remove `vercel.json`).
+2. Execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) Phases 1–3: provision staging (Hetzner `CX23` or Fly.io),
+   verify `TRUST_PROXY` client IP isolation, test the real Google OAuth lifecycle with two accounts, and
+   complete the `pg_dump`/`pg_restore` drill with least-privilege DB roles.
+3. Execute [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md) Phases 1–5 (Tailwind v4 + shadcn/ui + Recharts upgrade)
+   either before public promotion or immediately after staging verification.
+4. Deploy to production only after explicit approval and passing all staging gates above.
 
-**Deferred until after launch gate** · UI polish, keyset cursor pagination for deep history browsing,
-CSRF-protected `POST`/Blob export, and richer weekly/contest coaching features.
+**Deferred post-launch** · `schema_migrations` version table (before next non-idempotent DDL), keyset cursor
+pagination (`AUD-18`), CSRF-protected `POST`/Blob export (`AUD-16`), and richer coaching features.
 
 ## What exists and where to look
 
