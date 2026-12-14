@@ -71,3 +71,20 @@ session idleness to 120 seconds. The API reports lock contention and retry state
 PostgreSQL 16 a frozen worker lost its lock at 120 seconds. Its replacement had completed
 the fixture by 130 seconds. Live Codeforces lookups from a local server completed on both
 sides of a full pool drain. A third resumed after SIGTERM and startup.
+
+## Training V2 · Milestone 1 · 14 December 2026
+
+Branched from `9ed9261` on `training-v2`. [Reviewed decisions](TRAINING_V2_REVIEW.md)
+and unchanged design reference recorded at `16cc8b0`. Implemented persistent
+profile retries, shared deadline enforcement, interruptible local waits,
+terminal checkpoint replay and independent feedback for both comparison handles.
+No training, credential, private document or deployment changes.
+
+Local Node 24.22.3, pnpm 11.25.0, disposable PostgreSQL 16 and Chromium.
+Frozen installation, repeat migrations (including a populated 006 upgrade),
+lint, strict types, 53 Vitest tests, build and eight Playwright tests passed.
+Audit reported no known vulnerabilities. The mocked browser suite now reads
+built assets directly to avoid exhausting the shared fixture rate limit and
+checks both handles by name. The real worker tests use fixture Codeforces
+responses. Production sleep, upstream behavior and tier headroom are unverified.
+See [upgrade and rollback](LAUNCH_CHECKLIST.md#training-v2-sync-recovery).

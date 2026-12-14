@@ -1,13 +1,16 @@
 import { settings } from "./workspace.ts";
 import { createHash } from "node:crypto";
 import { BoundedCache } from "./cache.ts";
-type Phase = "idle" | "running" | "waiting-lock" | "retrying" | "stalled";
+type Phase =
+  "backoff" | "idle" | "running" | "waiting-lock" | "retrying" | "stalled";
 let phase: Phase = "running";
 export function setPhase(value: Phase) {
   phase = value;
 }
 function workerState(pending: boolean) {
   const now = Date.now();
+  if (phase === "stalled" || phase === "retrying" || phase === "waiting-lock")
+    return phase;
   if (cooldownUntil > now) return "cooldown";
   if (phase === "idle" && workerEnabled) return pending ? "stalled" : "idle";
   if (phase !== "running") return phase;
@@ -116,10 +119,14 @@ function clientKey(ip: string) {
 }
 async function status(h: string) {
   const [r] =
-    await sql`select state,error,info,progress,updated,updated is null or updated<now()-interval '15 minutes' stale, greatest(0,ceil(extract(epoch from requested+interval '1 minute'-now())))::int cooldown from profiles where handle=${h}`;
+    await sql`select state,error,info,progress,updated,retry_count,next_retry_at,
+    (select cooldown_until from upstream_state where cooldown_until>now()) deferred,
+    updated is null or updated<now()-interval '15 minutes' stale, greatest(0,ceil(extract(epoch from requested+interval '1 minute'-now())))::int cooldown from profiles where handle=${h}`;
   if (!r)
     return {
       state: "missing",
+      retryCount: 0,
+      nextRetryAt: null,
       progress: 0,
       stale: true,
       cooldown: 0,
@@ -127,14 +134,15 @@ async function status(h: string) {
       error: null,
       updated: null,
     };
+  const pending = r.state === "queued" || r.state === "syncing";
+  const until = Math.max(cooldownUntil, r.deferred?.getTime() ?? 0);
   return {
     state: r.state as string,
-    worker:
-      r.state === "queued" || r.state === "syncing"
-        ? workerState(true)
-        : undefined,
+    retryCount: Number(r.retry_count),
+    nextRetryAt: (r.next_retry_at as Date | null)?.toISOString() ?? null,
+    worker: pending ? workerState(true) : undefined,
     deferredUntil:
-      cooldownUntil > Date.now() ? new Date(cooldownUntil).toISOString() : null,
+      pending && until > Date.now() ? new Date(until).toISOString() : null,
     partial: !r.updated && r.progress > 0,
     coverage: "public API only",
     retryable: r.state === "failed" && !r.cooldown,
@@ -302,12 +310,13 @@ export async function app(
     live: true,
   }));
   api.get("/api/health", async (_, reply) => {
-    let depth: number, pending: boolean;
+    let depth: number, pending: boolean, nextRetryAt: Date | null;
     try {
       const [queue] =
-        await sql`select count(*) filter(where state='queued')::int depth, count(*)>0 pending from profiles where state in ('queued','syncing')`;
+        await sql`select count(*) filter(where state='queued')::int depth, count(*)>0 pending, min(next_retry_at) next from profiles where state in ('queued','syncing')`;
       depth = queue.depth;
       pending = queue.pending;
+      nextRetryAt = queue.next;
     } catch {
       return reply.code(503).send({
         ok: false,
@@ -325,6 +334,7 @@ export async function app(
         ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
         : {};
     const ready =
+      worker === "backoff" ||
       worker === "idle" ||
       worker === "running" ||
       worker === "cooldown" ||
@@ -336,6 +346,7 @@ export async function app(
       ready,
       workerEnabled,
       queue: depth,
+      nextRetryAt,
       worker,
       ...cooldownField,
     };
@@ -357,13 +368,18 @@ export async function app(
               ? "Too many profiles queued from your connection. Wait for one to finish."
               : "Sync queue full. Retry later.",
         });
-      wake?.();
+      // Wake immediately after commit, even if the subsequent status read fails.
+      if (!outcome.delayed || phase !== "backoff") wake?.();
       return reply.code(202).send(await status(h));
     },
   );
   api.get("/api/:h/status", async (req) => {
     const s = await status(params.parse(req.params).h);
-    if (s.state === "queued" || s.state === "syncing") wake?.();
+    if (
+      (s.state === "queued" || s.state === "syncing") &&
+      (!s.nextRetryAt || s.worker !== "backoff")
+    )
+      wake?.();
     return s;
   });
   api.get("/api/:h/overview", async (req) =>

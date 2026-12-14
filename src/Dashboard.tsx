@@ -361,11 +361,9 @@ export default function Dashboard({
                     />
                     <span className="font-mono whitespace-nowrap">
                       {busy
-                        ? `${status.progress && !status.updated ? "Partial · " : ""}${status.state}${status.progress ? " · " + num(status.progress) : ""}`
+                        ? `${status.progress && !status.updated ? "Partial · " : ""}${status.nextRetryAt ? "retry scheduled" : status.state}${status.progress ? " · " + num(status.progress) : ""}`
                         : status.state === "failed"
-                          ? info
-                            ? (status.error ?? "Sync failed")
-                            : "Sync failed"
+                          ? "Sync failed"
                           : `${status.stale ? "Stale" : "Synced"} · ${formatSyncAge(status.updated)}`}
                     </span>
                   </div>
@@ -455,9 +453,9 @@ export default function Dashboard({
               />
             )}
 
-            {busy && status && (
+            {status && (busy || (info && status.state === "failed")) && (
               <p role="status" className="text-xs text-muted">
-                {syncMessage(status)}
+                {h} · {syncMessage(status)}
               </p>
             )}
             {status && info && status.state !== "complete" && (
@@ -471,7 +469,7 @@ export default function Dashboard({
                 {status.state === "failed" && !busy && (
                   <Button
                     size="xs"
-                    disabled={status.cooldown > 0}
+                    disabled={status.cooldown > 0 || refreshing}
                     onClick={() => void triggerRefresh()}
                   >
                     Retry sync
@@ -599,7 +597,33 @@ export default function Dashboard({
             )}
 
             {/* Main View Area */}
-            {!status ? (
+            {tab === "compare" ? (
+              <>
+                {status?.state === "failed" && !info && (
+                  <ErrorState
+                    message={syncMessage(status)}
+                    onRetry={
+                      status.cooldown || refreshing
+                        ? undefined
+                        : () => void triggerRefresh()
+                    }
+                  />
+                )}
+                {error && (
+                  <ErrorState
+                    message={error.message}
+                    onRetry={() => location.reload()}
+                  />
+                )}
+                <CompareView
+                  key={other}
+                  h={h}
+                  other={other ?? ""}
+                  d={data}
+                  zone={zone}
+                />
+              </>
+            ) : !status ? (
               <DashboardSkeleton />
             ) : !info ? (
               busy ? (
@@ -607,7 +631,11 @@ export default function Dashboard({
               ) : (
                 <ErrorState
                   message={status.error ?? `Unable to load profile ${h}.`}
-                  onRetry={() => void triggerRefresh()}
+                  onRetry={
+                    status.cooldown || refreshing
+                      ? undefined
+                      : () => void triggerRefresh()
+                  }
                 />
               )
             ) : (
@@ -634,8 +662,6 @@ export default function Dashboard({
                     prefix={h + "/submissions?" + params}
                     version={version}
                   />
-                ) : tab === "compare" ? (
-                  <CompareView h={h} other={other ?? ""} d={data} />
                 ) : (
                   <Training
                     h={h}

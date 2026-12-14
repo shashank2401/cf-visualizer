@@ -53,18 +53,22 @@ export function CompareView({
   h,
   other,
   d,
+  zone,
 }: {
   h: string;
   other: string;
-  d: Overview;
+  d?: Overview;
+  zone: string;
 }) {
   const [peerInput, setPeerInput] = useState(other);
   const valid = isValidHandle(other);
-  const { data: s, error } = useProfile(valid ? other : "");
+  const [retryError, setRetryError] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const { data: s, error, refresh } = useProfile(valid ? other : "");
   const result = useData<Overview>(
-    other + "/overview?" + new URLSearchParams({ zone: d.stats.zone }),
+    other + "/overview?" + new URLSearchParams({ zone }),
     s?.updated ?? "",
-    valid && s?.state === "complete",
+    valid && (!!s?.updated || s?.state === "complete"),
   );
 
   return (
@@ -125,29 +129,55 @@ export function CompareView({
         </CardContent>
       </Card>
 
-      {!valid && <PeersCard h={h} d={d} />}
-
-      {valid &&
-        (s?.error ? (
-          <ErrorState message={s.error} />
-        ) : result.data ? (
-          <DuelView a={d} b={result.data} />
-        ) : error || result.error ? (
-          <ErrorState
-            message={(error ?? result.error)!.message}
-            onRetry={() => location.reload()}
-          />
-        ) : (
-          <Card>
-            <CardContent className="flex items-center gap-3 py-8 text-xs text-muted">
-              <span className="h-2 w-2 rounded-full bg-warning animate-pulse" />
-              <span>
-                Loading <span className="font-mono text-fg">{other}</span> ·{" "}
-                {s ? syncMessage(s) : "Checking profile…"}
-              </span>
-            </CardContent>
-          </Card>
-        ))}
+      {!valid && d && <PeersCard h={h} d={d} />}
+      {valid && s?.state !== "complete" && (
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-3 py-4 text-xs text-muted">
+            <span role="status">
+              <span className="font-mono text-fg">{other}</span> ·{" "}
+              {s ? syncMessage(s) : "Checking profile…"}{" "}
+              {s?.updated
+                ? "Showing the last successful snapshot."
+                : s?.partial
+                  ? "Partial history · " +
+                    num(s.progress) +
+                    " submissions saved."
+                  : ""}
+            </span>
+            {s?.state === "failed" && (
+              <Button
+                size="xs"
+                disabled={retrying || s.cooldown > 0}
+                onClick={async () => {
+                  setRetrying(true);
+                  setRetryError("");
+                  try {
+                    await refresh();
+                  } catch (e) {
+                    setRetryError((e as Error).message);
+                  } finally {
+                    setRetrying(false);
+                  }
+                }}
+              >
+                {s.cooldown
+                  ? "Wait " + s.cooldown + "s"
+                  : "Retry sync for " + other}
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
+      {valid && (error || result.error || retryError) && (
+        <ErrorState
+          message={retryError || (error ?? result.error)!.message}
+          onRetry={() => location.reload()}
+        />
+      )}
+      {valid && d && result.data && <DuelView a={d} b={result.data} />}
+      {valid && s?.state === "complete" && !result.data && !result.error && (
+        <Skeleton className="h-24" />
+      )}
     </div>
   );
 }

@@ -31,6 +31,7 @@ beforeAll(async () => {
     "004-reliability",
     "005-reliability-perf",
     "006-hardening",
+    "007-sync-retry",
   ])
     await sql.file("server/" + file + ".sql");
 });

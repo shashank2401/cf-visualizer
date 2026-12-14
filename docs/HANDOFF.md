@@ -6,7 +6,9 @@ including storage, domain and login. No paid fallback, automatic billing, trials
 
 ## Establish the checkout
 
-Work on `v2-development`. Verify the actual tip before editing. Preserve user changes and leave main alone.
+Training V2 uses `training-v2` under explicit project direction, based on
+`origin/main` at `9ed926121425450d021a7b96da72b3048e8ee892`. Preserve
+`main`, `v2-development` and `training-v2-design`. Verify the actual tip before editing.
 Check `git status -sb`, `git log -1 --format='%H %s'` and `git merge-base --is-ancestor 354ccf5 HEAD`.
 The release documentation follows that test checkpoint. Inspect the current source and later commits.
 
@@ -17,13 +19,30 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
-## Evidence and next actions
+## Training V2 · Milestone 1
 
-- **Release blocker after 8243fc9** · see the [worker incident](PROGRESS.md#worker-lock-incident--14-december-2026).
+- [Review](TRAINING_V2_REVIEW.md) supersedes conflicting [proposal](TRAINING_V2_SPEC.md)
+  decisions. Design blob copied unchanged from `5cba462`. See
+  [retry operations](LAUNCH_CHECKLIST.md#training-v2-sync-recovery) before any approved rollout.
+- Migration 007 persists a four-retry budget per admission. Preserve lock
+  74362, the 120-second idle timeout and the 3+1 connection split. Delayed
+  jobs yield to ready work. Dashboards show retry deadlines and failures.
+  No schema or behavior changes to private training.
+- [Local verification](PROGRESS.md#training-v2--milestone-1--14-december-2026)
+  passed on PostgreSQL 16, including a populated upgrade, 53 Vitest tests,
+  eight browser workflows, lint, types, build and audit. Codeforces was mocked.
+  Production sleep and capacity remain untested.
+- Next, check push CI against the branch tip. No merge or deployment authorized.
+  When requested separately, implement M2 using fixed fixtures and preserve
+  the V1 score. Recommendations, identity separation and revision remain pending.
+
+## Earlier release evidence
+
+- **Historical blocker after 8243fc9** · see the [worker incident](PROGRESS.md#worker-lock-incident--14-december-2026).
   The operator found an idle Neon advisory lock. Local tests reproduced contention and session loss.
-  The fix on `v2-development` requires approval before merge or deployment. After rollout follow
+  The operator reports the fix reached production at `9ed9261`. For incident history see
   [lock recovery](LAUNCH_CHECKLIST.md#sync-lock-recovery-after-upgrading-from-8243fc9).
-  The timeout cannot evict an existing legacy owner. Production recovery remains unverified.
+  The timeout cannot evict an existing legacy owner. No independent production verification here.
   Local verification passed frozen installation, migrations, lint, types, 46 Vitest tests,
   build, seven Chromium workflows, audit and diff checks.
 

@@ -90,7 +90,7 @@ provider credentials separately. The manual procedure above is sufficient.
 - [ ] Confirm the total is zero and select **Create Web Service** or **Deploy Web Service** when ready.
   Watch **Events** and **Logs**. Copy the assigned HTTPS URL. Save APP_ORIGIN if necessary and restart.
 - [ ] Open `/`, `/privacy`, `/api/live` (live true) and `/api/health` (ready true, db ok,
-  worker idle, running or cooldown). Do not publish an unhealthy instance.
+  worker idle, running, backoff or cooldown). Do not publish an unhealthy instance.
 - [ ] Search one public handle, allow the queue to finish, then check charts, a submission page,
   practice and revision. Try a direct profile URL after a cold start. Confirm the public API responds
   from this host. A proxy block or upstream error must not be presented as complete data.
@@ -151,3 +151,30 @@ verify its identity and age with the database administrator before disconnecting
 Never clear the queue, terminate unrelated sessions or bypass the lock. Unlocking from another session
 does not work. Reopen the pending handle to wake the worker, verify progress and completion, then
 try one uncached comparison after idle. Expect queue zero, worker idle and no remaining lock.
+
+## Training V2 sync recovery
+
+For an approved rollout only, verify a backup and stop the old worker before
+switching versions. Use the normal transactional startup migration. Migration
+007 adds an integer counter defaulting to zero and a nullable timestamp.
+Reapplying it leaves in-flight budgets and data intact. Allow for a brief
+table lock. One direct worker connection plus three API slots remains the limit.
+
+- Probe the host with `/api/live` only. For manual inspection use `/api/health`
+  and `/api/:h/status`. Healthy backoff can show a nonempty queue with no
+  worker connection. Compare `nextRetryAt` with `deferredUntil`. A shared
+  cooldown can outlast all four local delays. Sleeping hosts resume on demand.
+- Inspect sanitized `job-retry`, `retry-exhausted`, `upstream-http`,
+  `lock-busy` and `session-lost` events. Never log request URLs or payloads.
+  For contention follow the lock recovery procedure above. A stalled worker
+  needs demand after connectivity returns. Reopen a pending profile.
+- After terminal failure, use Retry sync (or POST `/api/:h/sync?force=1`)
+  once the refresh guard expires. A new admission is still subject to queue
+  caps and upstream deadlines. Do not clear cooldowns or edit checkpoint rows.
+- To roll back, stop new admissions and drain pending jobs with the new
+  worker first. Confirm no queued or syncing rows. Stop it, keep the additive
+  columns and run the prior application. Old code ignores local delays and
+  budgets and can discard staging on transient failures. If jobs cannot
+  drain, keep workers stopped and fix forward or reconcile pending work from
+  a verified backup. Before upgrading again, check for obsolete counters left
+  by older writers. No private document format changes in this milestone.

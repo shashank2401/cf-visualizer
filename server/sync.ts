@@ -10,11 +10,13 @@ import {
   rating,
   submission,
   RemoteError,
+  TransientUpstreamError,
   type CFRequest,
   type Sub,
   type Problem,
 } from "./cf.ts";
 
+const retryDelays = [15, 45, 120, 300];
 export const MAX_QUEUED_GLOBAL = 24;
 export const MAX_QUEUED_PER_CLIENT = 3;
 export function nextCatalogDelay(failures: number): number {
@@ -32,7 +34,8 @@ export async function setCooldownUntil(untilMs: number, db = sql) {
     on conflict(singleton) do update set cooldown_until=greatest(upstream_state.cooldown_until,excluded.cooldown_until),updated=now()`;
 }
 export type EnqueueOutcome =
-  { ok: true } | { ok: false; reason: "queue_full" | "client_limit" };
+  | { ok: true; delayed: boolean }
+  | { ok: false; reason: "queue_full" | "client_limit" };
 export async function enqueueResult(
   h: string,
   force = false,
@@ -41,14 +44,14 @@ export async function enqueueResult(
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(74361)`;
     const [row] =
-      await tx`select state,updated>now()-interval '15 minutes' fresh,requested>now()-interval '1 minute' recent from profiles where handle=${h}`;
+      await tx`select state,next_retry_at,updated>now()-interval '15 minutes' fresh,requested>now()-interval '1 minute' recent from profiles where handle=${h}`;
     if (
       row &&
       (["queued", "syncing"].includes(row.state) ||
         row.recent ||
-        (!force && row.fresh))
+        (!force && (row.fresh || row.state === "failed")))
     )
-      return { ok: true as const };
+      return { ok: true as const, delayed: !!row.next_retry_at };
     const [q] =
       await tx`select count(*)::int n from profiles where state='queued'`;
     if (q.n >= MAX_QUEUED_GLOBAL)
@@ -59,8 +62,8 @@ export async function enqueueResult(
       if (mine.n >= MAX_QUEUED_PER_CLIENT)
         return { ok: false as const, reason: "client_limit" as const };
     }
-    await tx`insert into profiles(handle,state,queued_by) values(${h},'queued',${requester ?? null}) on conflict(handle) do update set state='queued',requested=now(),error=null,queued_by=${requester ?? null}`;
-    return { ok: true as const };
+    await tx`insert into profiles(handle,state,queued_by) values(${h},'queued',${requester ?? null}) on conflict(handle) do update set state='queued',requested=now(),error=null,retry_count=0,next_retry_at=null,queued_by=${requester ?? null}`;
+    return { ok: true as const, delayed: false };
   });
 }
 export async function enqueue(
@@ -132,11 +135,16 @@ export async function runJob(
   fetchCF: CFRequest = request,
   signal?: AbortSignal,
   db = sql,
-  report?: (error: unknown) => void,
+  report?: (error: unknown, retry?: { attempt: number; until: number }) => void,
 ) {
   if (signal?.aborted) return false;
   const [job] =
-    await db`update profiles set state='syncing' where handle=(select handle from profiles where state='queued' order by requested limit 1 for update skip locked) returning *,reconciled>now()-interval '7 days' incremental`;
+    await db`update profiles set state='syncing',next_retry_at=null where handle=(
+      select handle from profiles where state='queued'
+      and (next_retry_at is null or next_retry_at<=now())
+      and not exists(select 1 from upstream_state where cooldown_until>now())
+      order by coalesce(next_retry_at,requested),requested,handle limit 1 for update skip locked
+    ) returning *,reconciled>now()-interval '7 days' incremental`;
   if (!job) return false;
   const h = job.handle as string;
   try {
@@ -207,24 +215,46 @@ export async function runJob(
           h,
           tx as unknown as typeof sql,
         );
-        await tx`update profiles set info=${tx.json(info)},peer_stats=${tx.json(peerStats)},queued_by=null,progress=(select count(*) from submissions where handle=${h}),state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
+        await tx`update profiles set info=${tx.json(info)},peer_stats=${tx.json(peerStats)},queued_by=null,progress=(select count(*) from submissions where handle=${h}),state='complete',retry_count=0,next_retry_at=null,error=null,updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
       });
     }
   } catch (e) {
-    if (e instanceof CooldownError) {
-      await setCooldownUntil(e.until, db);
-      await db`update profiles set state='queued' where handle=${h}`;
-      throw e;
+    // Never attempt a write from a lost owner. Recovery under the next
+    // advisory lock requeues syncing rows, including their consumed budget.
+    if (signal?.aborted || (e instanceof Error && "code" in e)) throw e;
+    const transient =
+      e instanceof TransientUpstreamError || e instanceof CooldownError;
+    const pause =
+      e instanceof CooldownError
+        ? e.until
+        : e instanceof TransientUpstreamError &&
+            (e.status === 429 || e.status === 503)
+          ? Date.now() + 10_000
+          : 0;
+    if (pause) await setCooldownUntil(pause, db);
+    const delay = retryDelays[job.retry_count];
+    if (transient && delay !== undefined) {
+      const [row] = await db`update profiles set state='queued',
+        retry_count=retry_count+1,next_retry_at=now()+${delay}*interval '1 second'
+        where handle=${h} returning retry_count,next_retry_at`;
+      report?.(e, {
+        attempt: row.retry_count,
+        until: row.next_retry_at.getTime(),
+      });
+    } else {
+      const message = transient
+        ? "Automatic retries exhausted. Retry sync to try again."
+        : e instanceof RemoteError
+          ? e.message
+          : "Unable to synchronize this profile.";
+      await db.begin(async (tx) => {
+        await tx`delete from refresh_rows where handle=${h}`;
+        await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,
+          queued_by=null,state='failed',next_retry_at=null,error=${message} where handle=${h}`;
+      });
+      report?.(e);
     }
-    if (signal?.aborted) {
-      await db`update profiles set state='queued' where handle=${h}`;
-      return false;
-    }
-    report?.(e);
-    await db.begin(async (tx) => {
-      await tx`delete from refresh_rows where handle=${h}`;
-      await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,queued_by=null,state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
-    });
+    if (pause) throw new CooldownError(pause);
   }
   return true;
 }

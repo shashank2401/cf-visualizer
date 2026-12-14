@@ -18,6 +18,11 @@ const sub: Sub = {
   verdict: "WRONG_ANSWER",
 };
 test.beforeEach(async ({ page }) => {
+  // Routing disables Chromium's HTTP cache. Reuse the built assets locally so
+  // repeated fixture navigations do not exhaust the shared loopback quota.
+  await page.route(/\/assets\/[\w.-]+\.(?:js|css|woff2)$/, (route) =>
+    route.fulfill({ path: "dist" + new URL(route.request().url()).pathname }),
+  );
   await page.route("**/api/**", (route) => {
     const [, , h, action] = new URL(route.request().url()).pathname.split("/");
     if (h === "auth")
@@ -186,11 +191,69 @@ test("shows a blocked worker, stalled sync and Codeforces deadline on both looku
     }),
   );
   await page.goto("/compare/first/second");
-  await expect(page.getByText(/Waiting for another sync worker/)).toBeVisible();
+  await expect(
+    page.getByText(/first · Queued. Waiting for another sync worker/),
+  ).toBeVisible();
   blocked = false;
-  await expect(page.getByText(/Sync stalled/)).toBeVisible({ timeout: 8000 });
-  stalled = false;
-  await expect(page.getByText(/Codeforces cooldown until/)).toBeVisible({
+  await expect(page.getByText(/second · Sync stalled/)).toBeVisible({
     timeout: 8000,
   });
+  stalled = false;
+  await expect(
+    page.getByText(/second · Codeforces cooldown until/),
+  ).toBeVisible({
+    timeout: 8000,
+  });
+});
+
+test("shows partial retries on mobile and keeps comparison snapshots usable through manual recovery", async ({
+  page,
+}) => {
+  const pending = {
+    state: "queued",
+    info: { handle: "sample" },
+    progress: 500,
+    partial: true,
+    retryCount: 2,
+    nextRetryAt: new Date(Date.now() + 45000).toISOString(),
+    worker: "backoff",
+  };
+  await page.route("**/api/sample/{sync,status}", (route) =>
+    route.fulfill({ json: pending }),
+  );
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/u/sample");
+  await expect(page.getByText(/Automatic retry 2 of 4/)).toBeVisible();
+  await expect(page.getByText(/Partial history/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    375,
+  );
+
+  await page.setViewportSize({ width: 1200, height: 850 });
+  let retried = false;
+  await page.route("**/api/second/sync?force=1", (route) => {
+    retried = true;
+    return route.fulfill({ json: pending });
+  });
+  await page.route("**/api/second/{sync,status}", (route) =>
+    route.fulfill({
+      json: {
+        info: { handle: "second" },
+        progress: 1,
+        updated: "2026-01-01",
+        cooldown: 0,
+        state: retried ? "complete" : "failed",
+        error: retried ? null : "Automatic retries exhausted.",
+      },
+    }),
+  );
+  await page.goto("/compare/sample/second");
+  await expect(page.getByText(/Automatic retry 2 of 4/)).toBeVisible();
+  await expect(
+    page.getByText(/Automatic retries exhausted.*last successful snapshot/),
+  ).toBeVisible();
+  await expect(page.getByText("0 shared rated contests")).toBeVisible();
+  await page.getByRole("button", { name: "Retry sync for second" }).click();
+  await expect(page.getByText(/Automatic retries exhausted/)).toHaveCount(0);
+  expect(retried).toBe(true);
 });

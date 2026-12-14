@@ -35,7 +35,9 @@ flowchart LR
 Vite, Tailwind CSS v4, Radix primitives, Lucide, self-hosted Inter and JetBrains Mono, TanStack Query
 and Recharts power the interface. Fastify validates requests with Zod and uses postgres.js with explicit SQL.
 One Node process serves the production build and owns a demand-driven synchronization worker.
-PostgreSQL keeps the queue, overlapping page checkpoints, staged refreshes and upstream cooldown deadlines.
+PostgreSQL keeps the queue, overlapping page checkpoints, staged refreshes and retry deadlines.
+Temporary Codeforces failures allow four automatic retries. If they run out, use Retry
+after the refresh countdown. A failed refresh keeps the last successful snapshot visible.
 Idle connections close so a free database can suspend. The trade-off is slower first visits and delayed work
 during sleep. [Architecture](docs/ARCHITECTURE.md)
 

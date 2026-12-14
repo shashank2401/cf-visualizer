@@ -11,6 +11,7 @@ it("queues once, resumes, persists rejudges and compares unrated profiles", asyn
   await sql.file("server/003-sync.sql");
   await sql.file("server/004-reliability.sql");
   await sql.file("server/005-reliability-perf.sql");
+  await sql.file("server/007-sync-retry.sql");
   const api = await app();
   const h = randomUUID().slice(0, 12);
   const p = { index: "Z", name: h, tags: [] };

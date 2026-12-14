@@ -9,6 +9,7 @@ try {
       new URL("./005-reliability-perf.sql", import.meta.url).pathname,
     );
     await tx.file(new URL("./006-hardening.sql", import.meta.url).pathname);
+    await tx.file(new URL("./007-sync-retry.sql", import.meta.url).pathname);
   });
 } finally {
   await sql.end();

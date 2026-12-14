@@ -1,5 +1,11 @@
 import { beat, invalidateCatalogCache, setCooldown, setPhase } from "./api.ts";
-import { client, CooldownError, RemoteError, sleep } from "./cf.ts";
+import {
+  client,
+  CooldownError,
+  RemoteError,
+  TransientUpstreamError,
+  sleep,
+} from "./cf.ts";
 import { workerSession } from "./db.ts";
 import {
   catalog,
@@ -10,10 +16,10 @@ import {
   setCooldownUntil,
 } from "./sync.ts";
 
-// A wake during the final empty query must trigger one more pass. Only a
-// cooldown or bounded failure retry can arm a timer while the worker is parked.
+// New demand can preempt a profile wait, never a shared cooldown or DB retry.
+type ProfileWait = { retryAt: number };
 export function scheduler(
-  pass: () => Promise<number | undefined>,
+  pass: () => Promise<number | ProfileWait | undefined>,
   report: (attempt: number, error: unknown) => void,
 ) {
   let active: Promise<void> | undefined,
@@ -21,9 +27,14 @@ export function scheduler(
     stopped = false,
     failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let interruptible = false;
   function wake() {
     if (stopped) return;
     pending = true;
+    if (timer && interruptible) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     if (active || timer) return;
     active = drain().finally(() => {
       active = undefined;
@@ -35,10 +46,17 @@ export function scheduler(
       pending = false;
       let delay: number | undefined;
       try {
-        delay = await pass();
+        const result = await pass();
         failures = 0;
+        interruptible = typeof result === "object";
+        if (typeof result === "object") {
+          // A commit may have arrived between the last query and db.end().
+          if (pending) continue;
+          delay = result.retryAt - Date.now();
+        } else delay = result;
       } catch (error) {
         if (stopped) return;
+        interruptible = false;
         report(++failures, error);
         if (failures <= 3) delay = 5000 * failures;
       }
@@ -70,6 +88,8 @@ export function scheduler(
 type Diagnostic = {
   event:
     | "job-failed"
+    | "job-retry"
+    | "retry-exhausted"
     | "upstream-failed"
     | "lock-busy"
     | "session-lost"
@@ -98,7 +118,6 @@ export function createWorker(
 
   const runner = scheduler(
     async () => {
-      if (deadline > Date.now()) return deadline - Date.now();
       const loss = new AbortController();
       const signal = AbortSignal.any([ac.signal, loss.signal]);
       disconnected = false;
@@ -154,23 +173,36 @@ export function createWorker(
         blocked = 0;
         stage = "recover";
         await recover(db);
-        deadline = await getCooldownUntil(db);
+        deadline = Math.max(deadline, await getCooldownUntil(db));
         setCooldown(deadline);
-        if (deadline > Date.now()) return deadline - Date.now();
+        if (deadline > Date.now()) throw new CooldownError(deadline);
         while (!signal.aborted) {
           stage = "queue";
           const [work] =
-            await db`select exists(select 1 from profiles where state='queued') as queued`;
-          if (!work.queued) break;
+            await db`select ceil(extract(epoch from next_retry_at-now())*1000)::int as wait_ms
+            from profiles where state='queued'
+            order by coalesce(next_retry_at,requested),requested,handle limit 1`;
+          if (!work) break;
           requested = true;
+          if (work.wait_ms > 0) {
+            setPhase("backoff");
+            return { retryAt: Date.now() + work.wait_ms };
+          }
           stage = "profile";
           // Leave a full spacing interval when ownership may have changed.
           await sleep(2150, signal);
-          await runJob(cf, signal, db, (error) =>
+          await runJob(cf, signal, db, (error, retry) =>
             report({
-              event:
-                error instanceof RemoteError ? "upstream-failed" : "job-failed",
+              event: retry
+                ? "job-retry"
+                : error instanceof TransientUpstreamError ||
+                    error instanceof CooldownError
+                  ? "retry-exhausted"
+                  : error instanceof RemoteError
+                    ? "upstream-failed"
+                    : "job-failed",
               stage,
+              ...retry,
             }),
           );
         }
@@ -178,6 +210,7 @@ export function createWorker(
         if (requested && Date.now() >= check) {
           requested = false;
           stage = "maintenance";
+          await db`delete from refresh_rows r using profiles p where p.handle=r.handle and p.state in ('complete','failed')`;
           await db`delete from signins where expires<=now()`;
           await db`delete from sessions where expires<=now()`;
           const [fresh] =
@@ -190,8 +223,10 @@ export function createWorker(
               invalidateCatalogCache();
               failures = 0;
             } catch (e) {
-              if (e instanceof CooldownError || signal.aborted) {
-                requested = true;
+              if (signal.aborted) throw e;
+              // A failing catalog must not schedule itself indefinitely.
+              if (e instanceof CooldownError) {
+                check = Date.now() + nextCatalogDelay(++failures);
                 throw e;
               }
               report({ event: "catalog-failed", stage, attempt: ++failures });
@@ -205,7 +240,10 @@ export function createWorker(
         if (!(e instanceof CooldownError)) throw e;
         deadline = Math.max(deadline, e.until);
         setCooldown(deadline);
-        return deadline - Date.now();
+        const [work] =
+          await db`select exists(select 1 from profiles where state='queued') as pending`;
+        if (work.pending) return deadline - Date.now();
+        setPhase("idle");
       } finally {
         closing = true;
         // Ending the physical session releases the lock even on an exception.

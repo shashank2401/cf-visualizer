@@ -16,15 +16,15 @@ flowchart LR
 
 1. The handle form in src/main.tsx navigates to a shareable URL. src/data.ts posts a sync request, then polls status. Dashboard.tsx keys queries by progress, state and update timestamp so a completed batch can replace a partial view. URL history changes preserve cached data across tabs.
 2. server/api.ts validates inputs with Zod and uses an error envelope with an error string. Bad input returns 400, a full queue or throttling returns 429, and practice returns 409 until complete. A missing status returns a missing state. A 202 only acknowledges a sync request. An upstream failure appears in the status resource.
-3. server/sync.ts uses one profiles row per normalized handle as both persistent snapshot metadata and job. A transaction-level advisory lock serializes admission, enforcing both the 24-job global waiting cap and a 3-job active cap per hashed client IP (`profiles.queued_by`) while coalescing duplicate requests. Fresh results have a 15-minute TTL. Manual refresh can bypass freshness after a one-minute cooldown. Rows move from queued to syncing to complete or failed. A later request can retry failure. Last successful timestamps survive refreshes. First loads publish progress. Refresh pages go to refresh_rows until successful publication.
+3. server/sync.ts uses one profiles row per normalized handle as both persistent snapshot metadata and job. A transaction-level advisory lock serializes admission, enforcing both the 24-job global waiting cap and a 3-job active cap per hashed client IP (`profiles.queued_by`) while coalescing duplicate requests. Fresh results have a 15-minute TTL. Manual refresh can bypass freshness after a one-minute cooldown. Rows move from queued to syncing to complete or failed. Only explicit force readmits a failed job after the one-minute guard. Last successful timestamps survive refreshes. First loads publish progress. Refresh pages go to refresh_rows until successful publication.
 4. The worker claims an ordered row with FOR UPDATE SKIP LOCKED. On startup it requeues interrupted jobs and restores any persisted `upstream_state.cooldown_until`. A page transaction writes problem keys, attributed submissions and the next cursor together. A crash before commit repeats the same page. Repeated IDs update verdicts. The completion transaction fetches `user.rating` on the final batch, merges staged rows, replaces ratings, precomputes `profiles.peer_stats`, clears `queued_by`, and updates profile metadata. Independent read queries can straddle that commit. Full scans reconcile observed rows without deleting submissions that disappeared upstream.
-5. server/cf.ts serializes request starts at least 2150 ms apart within one process, coalesces identical in-flight URLs, rejects redirects, aborts fetch after 20 seconds (or on shutdown `AbortSignal`), and retries temporary failures twice with jitter. Short `Retry-After` headers (`<= 15 s`) wait inline; longer valid headers (including `> 1 h`, rejecting negative/malformed/overflowing values) are preserved intact without shortening, throwing `CooldownError`, persisting `upstream_state.cooldown_until` across restarts, requeuing the job cleanly, and deferring with one cancellable timer. Short deadlines are also persisted. The application never accepts an arbitrary upstream URL.
+5. server/cf.ts serializes request starts at least 2150 ms apart within one process, coalesces identical in-flight URLs, rejects redirects, aborts fetch after 20 seconds (or on shutdown `AbortSignal`), and retries temporary failures up to twice with jitter. Skip an inline retry if the planned start plus a 20-second timeout would exceed 45 seconds from the logical request start. Short `Retry-After` headers (`<= 15 s`) wait inline; longer valid headers (including `> 1 h`, rejecting negative/malformed/overflowing values) are preserved intact without shortening, throwing `CooldownError`, persisting `upstream_state.cooldown_until` across restarts, charging an actual failed round to the job, and deferring with one cancellable timer. Short deadlines are also persisted. The application never accepts an arbitrary upstream URL.
 6. Submission pages contain 500 records with a 50-row overlap. If consecutive pages show zero ID overlap (upstream deletions `> 50`), `pages()` performs up to 3 bounded backsteps to bridge the gap. After ten full pages a long job returns to the queue. Multi-page scans reread the head and restart when the saved head falls outside that page. During a normal incremental refresh the 100th newest saved ID provides a stopping point. After seven days the next requested sync scans deeply again. Pending verdicts refresh when their page is revisited. Offset pagination cannot guarantee full snapshot isolation under extreme concurrent deletions beyond the backstep budget.
 7. On demand after the queue drains, the worker purges expired auth rows and checks catalog freshness at most hourly after a successful check, replacing the catalog transactionally after 24 hours and invalidating the in-memory catalog cache. Failures become eligible on later demand after a backoff of 30 seconds to 15 minutes. Previous attempts remain available on catalog failure. The recommendation API excludes pending and solved items. Training.tsx submits options, assignment IDs and `computeFeedback(doc)` to recommend(). Guest notes stay local unless imported.
 
 ## Storage
 
-server/schema.sql is an idempotent initial migration executed inside server/migrate.ts alongside ordered additive migrations `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, and `006-hardening.sql`. Profiles have a lowercase primary key, `queued_by` admission tracking, and precomputed `peer_stats`. `upstream_state` persists long upstream cooldown deadlines across restarts. The composite submissions key (handle, id) preserves team attribution across users. The (handle, sent DESC, id DESC) index supports stable newest-first pagination. The partial queue index excludes completed rows. Problems store tags and nullable difficulty inside JSONB, with one catalog flag per identity. Contest IDs link rating changes to contests. Timestamps use timestamptz or upstream Unix seconds. Raw validated snapshots avoid many joins while preserving evidence. There is deliberately some duplication between submissions and catalog entries.
+server/schema.sql is an idempotent initial migration executed inside server/migrate.ts alongside ordered additive migrations `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, `006-hardening.sql` and `007-sync-retry.sql`. Profiles have a lowercase primary key, `queued_by` admission tracking, and precomputed `peer_stats`. `upstream_state` persists long upstream cooldown deadlines across restarts. The composite submissions key (handle, id) preserves team attribution across users. The (handle, sent DESC, id DESC) index supports stable newest-first pagination. The partial queue index excludes completed rows. Problems store tags and nullable difficulty inside JSONB, with one catalog flag per identity. Contest IDs link rating changes to contests. Timestamps use timestamptz or upstream Unix seconds. Raw validated snapshots avoid many joins while preserving evidence. There is deliberately some duplication between submissions and catalog entries.
 
 ## REST surface
 
@@ -33,7 +33,7 @@ server/schema.sql is an idempotent initial migration executed inside server/migr
 | GET | /live | Process liveness only, no SQL |
 | GET | /health | SQL probe, `db`/`live`/`ready` flags, queue depth, worker heartbeat/cooldown (`503` when delayed) |
 | POST | /:h/sync?force=1 | Status, force optional |
-| GET | /:h/status | Profile, progress, cooldown, freshness |
+| GET | /:h/status | Profile, progress, cooldown, freshness, retryCount, nextRetryAt, deferredUntil |
 | GET | /:h/overview or /:h/skills | Statistics or topic evidence (backed by bounded public LRU cache) |
 | GET | /:h/submissions | 50 rows plus more flag (`page <= 2000`) |
 | GET | /:h/contest/:id | Participation groups and timelines |
@@ -66,7 +66,34 @@ A worker exception gets three delayed retries before waiting for new demand. SIG
 timers and fetches, then drains the server and pool. A killed process resumes committed work
 on its next start. An idle process runs no periodic job, catalog or session SQL.
 
-Status polling pauses for cooldowns and stops on errors, settled profiles after the short
+### Checkpoint-preserving retries
+
+PostgreSQL keeps `profiles.retry_count` across claims, commits, ten-page yields,
+head restarts and worker recovery. A transient round (network or body read
+failure, timeout, HTTP 429/5xx or temporary API error) leaves the cursor,
+staging and admission owner intact. Queue with `next_retry_at` after 15, 45,
+120 then 300 seconds. A long Retry-After response consumes a round immediately.
+A persisted deadline alone never consumes a round. Exhausted inline 429/503
+responses also request a ten-second shared pause. Use the later deadline.
+A bad handle, permanent refusal or invalid structured result fails immediately.
+
+Claim only eligible rows, oldest eligibility first, then request time and
+handle. Use the small existing partial queue index. When only delayed work
+remains, close the worker session before arming one timer. Fresh demand
+interrupts this profile wait. Global cooldowns, lock and DB retries remain
+protected. Concurrent admissions during session close trigger a new pass.
+Readiness distinguishes healthy `backoff` (earliest queued retry) and
+`cooldown` (shared minimum start time) from unhealthy `retrying` (worker
+exception). Browser status includes per-job dates even while another job runs.
+
+Bridge writes retain the unsaved page offset. Terminal pages retain their
+own offset until head verification, ratings and publication finish. Replays
+upsert by ID. Publication resets retry metadata. A fifth failed round clears
+admission and any refresh staging atomically and keeps the last successful
+snapshot. Initial partial submissions and cursor survive. A manual retry
+starts a fresh budget. Maintenance removes terminal orphan staging only.
+
+Status polling pauses for both deadlines and stops on errors, settled profiles after the short
 refresh countdown, or 200 status updates. Reopen a profile to resume. Session changes use
 focus and cross-tab notifications instead of a repeating timer. Authorization still checks
 expiry on every private request. A sleeping instance cannot serve background updates.
@@ -79,7 +106,7 @@ Serve dist and the API from a single sleep-capable Node process behind TLS. Run 
 
 ## Workspace lifecycle
 
-The migration runner applies `schema.sql`, `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, and `006-hardening.sql` together in one transaction. Each account has an internal UUID, linked issuer and subject, zero or more sessions and a versioned workspace per normalized handle. Public profiles have no ownership relation to accounts. A guest can open a public profile without creating an identity. See [the sign-in exchange](AUTHENTICATION.md).
+The migration runner applies `schema.sql`, `002-private.sql`, `003-sync.sql`, `004-reliability.sql`, `005-reliability-perf.sql`, `006-hardening.sql` and `007-sync-retry.sql` together in one transaction. Each account has an internal UUID, linked issuer and subject, zero or more sessions and a versioned workspace per normalized handle. Public profiles have no ownership relation to accounts. A guest can open a public profile without creating an identity. See [the sign-in exchange](AUTHENTICATION.md).
 
 Training.tsx saves a planned session with its options and problem snapshots. A user can start, resume, finish, abandon or remove it. The open session checks public evidence after sync and offers to record new acceptances explicitly without committing unconfirmed detections when updating feedback. Marking work by hand and saving journal drafts are explicit actions. Revision progress and feedback affect future requests via `computeFeedback(doc)`. Switching accounts remounts the private view. Guest import keeps the local copy and merges missing IDs into the signed-in workspace, returning HTTP `422` with exact counts if combined entries exceed caps. Existing cloud settings and notes win conflicts.
 

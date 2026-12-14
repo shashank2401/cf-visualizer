@@ -30,23 +30,7 @@ export function useProfile(h: string) {
     refetchInterval: (q) =>
       q.state.error || q.state.dataUpdateCount >= 200
         ? false
-        : q.state.data?.state === "failed"
-          ? q.state.data.cooldown
-            ? 2000
-            : false
-          : q.state.data?.state === "complete"
-            ? q.state.data.cooldown
-              ? 5000
-              : false
-            : q.state.data?.deferredUntil
-              ? Math.min(
-                  2147000000,
-                  Math.max(
-                    3000,
-                    Date.parse(q.state.data.deferredUntil) - Date.now(),
-                  ),
-                )
-              : 3000,
+        : pollInterval(q.state.data),
   });
   return {
     data: status.data ?? initial.data,
@@ -61,13 +45,22 @@ export const num = (v: number) => v.toLocaleString("en-US");
 export const date = (t: number) =>
   new Date(t * 1000).toISOString().slice(0, 10);
 
+function resumeTime(status: Status) {
+  return Math.max(
+    status.nextRetryAt ? Date.parse(status.nextRetryAt) : 0,
+    status.deferredUntil ? Date.parse(status.deferredUntil) : 0,
+  );
+}
+
+export function pollInterval(status?: Status, now = Date.now()) {
+  if (!status) return 3000;
+  if (status.state === "failed") return status.cooldown ? 2000 : false;
+  if (status.state === "complete") return status.cooldown ? 5000 : false;
+  return Math.min(2147000000, Math.max(3000, resumeTime(status) - now));
+}
+
 export function syncMessage(status: Status) {
-  if (status.deferredUntil)
-    return (
-      "Codeforces cooldown until " +
-      new Date(status.deferredUntil).toLocaleString() +
-      ". Sync will retry automatically."
-    );
+  if (status.state === "failed") return status.error ?? "Sync failed.";
   switch (status.worker) {
     case "waiting-lock":
       return "Queued. Waiting for another sync worker to release the queue. Retrying automatically.";
@@ -78,6 +71,30 @@ export function syncMessage(status: Status) {
     case "delayed":
       return "Sync stalled. Progress is saved. Reopen the profile to check again.";
   }
+  if (resumeTime(status) > Date.now()) {
+    const until = new Date(resumeTime(status)).toLocaleString();
+    const reason = status.deferredUntil
+      ? "Codeforces cooldown until " +
+        new Date(status.deferredUntil).toLocaleString() +
+        ". "
+      : "Codeforces temporarily unavailable. ";
+    return (
+      reason +
+      (status.nextRetryAt
+        ? "Automatic retry " +
+          status.retryCount +
+          " of 4 scheduled for " +
+          until +
+          "."
+        : "Sync will retry automatically.")
+    );
+  }
+  if (status.retryCount && status.state === "syncing")
+    return (
+      "Retrying sync from saved progress (attempt " +
+      status.retryCount +
+      " of 4)."
+    );
   return status.state === "queued"
     ? "Queued. Waiting for synchronization to start."
     : num(status.progress) +

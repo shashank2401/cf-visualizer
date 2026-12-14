@@ -83,7 +83,7 @@ export function parseRetryAfter(raw: string | null, now = Date.now()): number {
   if (/^-?\d+(\.\d+)?$/.test(value)) {
     const seconds = Number(value);
     if (!Number.isFinite(seconds) || seconds <= 0) return 0;
-    const delayMs = Math.round(seconds * 1000);
+    const delayMs = Math.ceil(seconds * 1000);
     if (!Number.isFinite(delayMs) || now + delayMs > MAX_DATE_MS) return 0;
     return delayMs;
   }
@@ -93,6 +93,13 @@ export function parseRetryAfter(raw: string | null, now = Date.now()): number {
   return Math.round(dateMs - now);
 }
 export class RemoteError extends Error {}
+export class TransientUpstreamError extends Error {
+  readonly status?: number;
+  constructor(status?: number) {
+    super("Codeforces temporarily unavailable. Retry later.");
+    this.status = status;
+  }
+}
 export class CooldownError extends Error {
   readonly until: number;
   constructor(until: number) {
@@ -135,35 +142,48 @@ export function client(
       const signal = opts.signal
         ? AbortSignal.any([timeout, opts.signal])
         : timeout;
-      const res = await send(url, {
-        signal,
-        redirect: "error",
-      });
-      if (res.status === 429 || res.status >= 500) {
+      let res: Response;
+      try {
+        res = await send(url, { signal, redirect: "error" });
+      } catch {
+        opts.signal?.throwIfAborted();
+        throw new TransientUpstreamError();
+      }
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
+        if (res.status !== 429 && res.status < 500)
+          throw new RemoteError(
+            "Codeforces declined the request (" + res.status + ").",
+          );
         const delayMs = parseRetryAfter(res.headers.get("retry-after"));
         if (delayMs > 0) {
-          const until = Date.now() + delayMs;
-          next = Math.max(next, until);
+          next = Math.max(next, Date.now() + delayMs);
           await opts.onCooldown?.(next);
-          if (delayMs > INLINE_RETRY_CAP_MS) {
-            throw new CooldownError(next);
-          }
+          if (delayMs > INLINE_RETRY_CAP_MS) throw new CooldownError(next);
         }
-        throw Error("busy");
+        throw new TransientUpstreamError(res.status);
       }
-      if (!res.ok)
-        throw new RemoteError(
-          "Codeforces declined the request (" + res.status + ").",
-        );
-      const data = envelope.parse(await res.json());
+      let payload: unknown;
+      try {
+        payload = await res.json();
+      } catch {
+        opts.signal?.throwIfAborted();
+        throw new TransientUpstreamError();
+      }
+      const parsed = envelope.safeParse(payload);
+      if (!parsed.success)
+        throw new RemoteError("Unexpected Codeforces response.");
+      const data = parsed.data;
       if (data.status === "FAILED") {
-        if (/limit|temporar|try again|internal error/i.test(data.comment))
-          throw Error("busy");
-        throw new RemoteError(
-          /not found|invalid handle/i.test(data.comment)
-            ? "Handle not found."
-            : "Codeforces rejected this query.",
-        );
+        if (/not found|invalid handle/i.test(data.comment))
+          throw new RemoteError("Handle not found.");
+        if (
+          /limit|temporar|try again|internal error|unavailable/i.test(
+            data.comment,
+          )
+        )
+          throw new TransientUpstreamError();
+        throw new RemoteError("Codeforces rejected this query.");
       }
       return data.result;
     });
@@ -174,21 +194,22 @@ export function client(
     return run;
   }
   async function retry(url: string) {
+    // A refresh can issue info and status back-to-back between SQL writes.
+    // Move slow retries to the durable queue before hitting the session timeout.
+    const limit = Date.now() + 45_000;
     for (let i = 0; ; i++) {
       try {
         return await schedule(url);
       } catch (e) {
         if (
-          e instanceof RemoteError ||
-          e instanceof CooldownError ||
-          opts.signal?.aborted
+          !(e instanceof TransientUpstreamError) ||
+          opts.signal?.aborted ||
+          i >= 2
         )
           throw e;
-        if (i >= 2)
-          throw new RemoteError(
-            "Codeforces temporarily unavailable. Retry later.",
-          );
-        await sleep(2200 * 2 ** i + Math.random() * 400, opts.signal);
+        const delay = 2200 * 2 ** i + Math.random() * 400;
+        if (Math.max(next, Date.now() + delay) + 20_000 > limit) throw e;
+        await sleep(delay, opts.signal);
       }
     }
   }
@@ -207,7 +228,12 @@ export function client(
         url,
         retry(url).finally(() => pending.delete(url)),
       );
-    return pending.get(url)!.then((data) => schema.parse(data));
+    return pending.get(url)!.then((data) => {
+      const parsed = schema.safeParse(data);
+      if (!parsed.success)
+        throw new RemoteError("Unexpected Codeforces response.");
+      return parsed.data;
+    });
   } as CFClient;
   request.setNext = (untilMs: number) => {
     next = Math.max(next, untilMs);
@@ -250,7 +276,7 @@ export async function pages(
           throw signal.reason ?? new DOMException("Aborted", "AbortError");
         backsteps++;
         const bridge = await get(backFrom);
-        await save(bridge, next);
+        await save(bridge, from);
         if (bridge.some((r) => r.id === stopAt)) hitStop = true;
         if (
           !bridge.length ||
@@ -261,15 +287,17 @@ export async function pages(
         backFrom = Math.max(1, backFrom - (size - 50));
       }
     }
-    await save(rows, next);
+    // Repeat the terminal page if head verification or ratings fail.
+    await save(rows, end || hitStop ? from : next);
     prevIds = new Set(rows.map((r) => r.id));
     if (end || hitStop) {
       if (start > 1 || page > 0) {
         if (signal?.aborted)
           throw signal.reason ?? new DOMException("Aborted", "AbortError");
         const head = await get(1);
-        await save(head, next);
-        if (first !== undefined && !head.some((r) => r.id === first)) return 1;
+        const moved = first !== undefined && !head.some((r) => r.id === first);
+        await save(head, moved ? 1 : from);
+        if (moved) return 1;
       }
       return 0;
     }
