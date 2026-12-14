@@ -17,11 +17,15 @@ import {
   type WorkspaceV2,
 } from "./workspace.ts";
 import type { Problem } from "./cf.ts";
+import { calendar, shift } from "../src/calendar.ts";
+import { modes } from "../src/modes.ts";
+type Mode = (typeof modes)[number];
 
 export const DAY_MS = 86_400_000;
 export const MIN_EASE = 1.3;
 export const MAX_EASE = 2.8;
 export const FOCUS_BATCH_LIMIT = 5;
+export const MIN_MISTAKE_EVIDENCE = 3;
 const MAX_REVIEWS = 500;
 
 export type EvidenceMap = Record<string, [number, number]>;
@@ -1011,5 +1015,494 @@ export function partitionRevisionQueue(
       mastered: mastered.length,
       total: Object.keys(doc.notes).length,
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Mistake Intelligence (M5C)
+// ---------------------------------------------------------------------------
+
+export type MistakeCategorySummary = {
+  category: string;
+  recentCount: number;
+  priorCount: number;
+  totalCount: number;
+  delta: number;
+  shareRecent: number;
+  drillMode: Mode;
+  drillPath: string;
+};
+
+export type MistakeTopicPair = {
+  topic: string;
+  category: string;
+  weightedCount: number;
+  problemCount: number;
+  drillMode: Mode;
+  drillPath: string;
+};
+
+export type MistakeIntelligence = {
+  sufficientEvidence: boolean;
+  minRequired: number;
+  totalClassifiedRecent: number;
+  totalClassifiedPrior: number;
+  totalClassifiedAll: number;
+  undatedLegacyCount: number;
+  byCategory: MistakeCategorySummary[];
+  byTopic: MistakeTopicPair[];
+  topDrill: {
+    label: string;
+    category: string;
+    topic?: string;
+    drillPath: string;
+  } | null;
+};
+
+function drillModeForMistake(category: string): Mode {
+  if (category === "Time management") return "Speed";
+  if (
+    category === "Implementation bug" ||
+    category === "Edge case" ||
+    category === "Misread statement"
+  ) {
+    return "Balanced";
+  }
+  return "Weak topics";
+}
+
+function buildDrillPath(mode: Mode, topic?: string): string {
+  const q = new URLSearchParams();
+  q.set("mode", mode);
+  if (topic) q.set("topic", topic);
+  return "/training/practice?" + q.toString();
+}
+
+/**
+ * Computes recurring mistake patterns over deduplicated learning events.
+ *
+ * Safeguards:
+ * - Deduplicates linked session reflections (`note.sourceEventId === item.eventId`).
+ * - Never fabricates timestamps from `note.due`; undated legacy notes are reported
+ *   separately in `undatedLegacyCount`.
+ * - Splits multi-tag attribution equally (`1 / uniqueTags.length`) per event so
+ *   multi-tag problems do not inflate Mistake × Topic totals.
+ * - Requires at least `MIN_MISTAKE_EVIDENCE` (3) dated classified events before
+ *   claiming recurring patterns.
+ */
+export function computeMistakeIntelligence(
+  doc: Workspace,
+  nowMs: number,
+): MistakeIntelligence {
+  type MistakeEvent = {
+    category: string;
+    at: number;
+    tags: string[];
+    pid: string;
+  };
+
+  const events: MistakeEvent[] = [];
+  const seenEventIds = new Set<string>();
+  let undatedLegacyCount = 0;
+
+  for (const s of doc.sessions) {
+    const fallbackTime = s.ended ?? s.started ?? s.created;
+    for (const rawItem of s.items) {
+      const item = rawItem as WorkspaceAssignment;
+      if (item.eventId) seenEventIds.add(item.eventId);
+      if (!isClassifiedMistake(item.mistake)) continue;
+      const at = item.recordedAt ?? item.done ?? fallbackTime;
+      if (!at || at > nowMs) continue;
+      events.push({
+        category: item.mistake.trim(),
+        at,
+        tags: [...new Set(item.p.tags.filter(Boolean))],
+        pid: problemId(item.p),
+      });
+    }
+  }
+
+  for (const [pid, rawNote] of Object.entries(doc.notes)) {
+    const n = rawNote as WorkspaceNote;
+    if (!isClassifiedMistake(n.mistake)) continue;
+    // Skip if already counted via its originating surviving session event
+    if (n.sourceEventId && seenEventIds.has(n.sourceEventId)) continue;
+    const reviews = (n.reviews ?? []) as WorkspaceReview[];
+    const latestReviewAt = reviews.reduce((max, r) => Math.max(max, r.at), 0);
+    const observedAt = n.mistakeAt ?? latestReviewAt;
+    if (!observedAt || observedAt > nowMs) {
+      undatedLegacyCount += 1;
+      continue;
+    }
+    events.push({
+      category: n.mistake.trim(),
+      at: observedAt,
+      tags: [...new Set(n.p.tags.filter(Boolean))],
+      pid,
+    });
+  }
+
+  const recentStart = nowMs - 30 * DAY_MS;
+  const priorStart = nowMs - 60 * DAY_MS;
+
+  const catMap = new Map<
+    string,
+    { recent: number; prior: number; total: number }
+  >();
+  const topicPairMap = new Map<
+    string,
+    { topic: string; category: string; weight: number; pids: Set<string> }
+  >();
+
+  let totalClassifiedRecent = 0;
+  let totalClassifiedPrior = 0;
+
+  for (const ev of events) {
+    const inRecent = ev.at >= recentStart && ev.at <= nowMs;
+    const inPrior = ev.at >= priorStart && ev.at < recentStart;
+    const entry = catMap.get(ev.category) ?? { recent: 0, prior: 0, total: 0 };
+    entry.total += 1;
+    if (inRecent) {
+      entry.recent += 1;
+      totalClassifiedRecent += 1;
+    } else if (inPrior) {
+      entry.prior += 1;
+      totalClassifiedPrior += 1;
+    }
+    catMap.set(ev.category, entry);
+
+    // Use 60d events (or all dated events if recent < 3) for Mistake × Topic
+    if (ev.at >= priorStart && ev.tags.length > 0) {
+      const share = 1 / ev.tags.length;
+      for (const topic of ev.tags) {
+        const key = `${topic}::${ev.category}`;
+        const cur = topicPairMap.get(key) ?? {
+          topic,
+          category: ev.category,
+          weight: 0,
+          pids: new Set<string>(),
+        };
+        cur.weight += share;
+        cur.pids.add(ev.pid);
+        topicPairMap.set(key, cur);
+      }
+    }
+  }
+
+  const byCategory: MistakeCategorySummary[] = [...catMap.entries()]
+    .map(([category, c]) => {
+      const drillMode = drillModeForMistake(category);
+      return {
+        category,
+        recentCount: c.recent,
+        priorCount: c.prior,
+        totalCount: c.total,
+        delta: c.recent - c.prior,
+        shareRecent:
+          totalClassifiedRecent > 0 ? c.recent / totalClassifiedRecent : 0,
+        drillMode,
+        drillPath: buildDrillPath(drillMode),
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.recentCount - a.recentCount ||
+        b.totalCount - a.totalCount ||
+        a.category.localeCompare(b.category),
+    );
+
+  const byTopic: MistakeTopicPair[] = [...topicPairMap.values()]
+    .filter((p) => p.weight >= 0.75)
+    .map((p) => {
+      const drillMode = drillModeForMistake(p.category);
+      return {
+        topic: p.topic,
+        category: p.category,
+        weightedCount: round2(p.weight),
+        problemCount: p.pids.size,
+        drillMode,
+        drillPath: buildDrillPath(drillMode, p.topic),
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.weightedCount - a.weightedCount ||
+        b.problemCount - a.problemCount ||
+        a.topic.localeCompare(b.topic) ||
+        a.category.localeCompare(b.category),
+    )
+    .slice(0, 8);
+
+  const sufficientEvidence =
+    totalClassifiedRecent >= MIN_MISTAKE_EVIDENCE ||
+    events.length >= MIN_MISTAKE_EVIDENCE;
+
+  let topDrill: MistakeIntelligence["topDrill"] = null;
+  if (sufficientEvidence) {
+    const actionableTopic = byTopic.find((p) => p.category !== "Other");
+    const actionableCat = byCategory.find((c) => c.category !== "Other");
+    if (actionableTopic && actionableTopic.weightedCount >= 1.0) {
+      topDrill = {
+        label: `Drill ${actionableTopic.topic} (${actionableTopic.category})`,
+        category: actionableTopic.category,
+        topic: actionableTopic.topic,
+        drillPath: actionableTopic.drillPath,
+      };
+    } else if (actionableCat) {
+      topDrill = {
+        label: `Drill ${actionableCat.drillMode} for ${actionableCat.category}`,
+        category: actionableCat.category,
+        drillPath: actionableCat.drillPath,
+      };
+    }
+  }
+
+  return {
+    sufficientEvidence,
+    minRequired: MIN_MISTAKE_EVIDENCE,
+    totalClassifiedRecent,
+    totalClassifiedPrior,
+    totalClassifiedAll: events.length,
+    undatedLegacyCount,
+    byCategory,
+    byTopic,
+    topDrill,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Training Progress Analytics (M5C)
+// ---------------------------------------------------------------------------
+
+export type TrainingProgress = {
+  sessions: {
+    total: number;
+    planned: number;
+    active: number;
+    completed: number;
+    abandoned: number;
+  };
+  outcomes: {
+    independent: number;
+    hint: number;
+    editorial: number;
+    unknownLegacy: number;
+    stuck: number;
+    skipped: number;
+    pending: number;
+    knownCompleted: number;
+    /** Independent share among known-method solves only (excludes unknownLegacy). Null if < 3 known solves. */
+    independentRate: number | null;
+  };
+  difficulty: {
+    ratedCompletedCount: number;
+    meanRating: number | null;
+    p75Rating: number | null;
+    recent30dMeanRating: number | null;
+    prior30dMeanRating: number | null;
+    recent30dCount: number;
+    prior30dCount: number;
+  };
+  revision: {
+    reviews30d: number;
+    independentRecall30d: number;
+    assistedRecall30d: number;
+    forgot30d: number;
+    /** Independent recall rate over last 30d reviews. Null if < 3 reviews in 30d. */
+    recallRate30d: number | null;
+    dueRevisions: number;
+    dueRetries: number;
+    bookmarks: number;
+    mastered: number;
+  };
+  recent7d: {
+    completed: number;
+    independent: number;
+    assisted: number;
+    unknownLegacy: number;
+    stuck: number;
+    reviews: number;
+  };
+};
+
+function mean(nums: number[]): number {
+  return Math.round(nums.reduce((s, x) => s + x, 0) / nums.length);
+}
+
+function percentile(sorted: number[], p: number): number {
+  const idx = Math.min(
+    sorted.length - 1,
+    Math.max(0, Math.floor((sorted.length - 1) * p)),
+  );
+  return sorted[idx];
+}
+
+/**
+ * Summarizes personal training history honestly from recorded workspace data.
+ *
+ * - Never includes legacy unknown-assistance records in independent-solve ratios.
+ * - Requires at least 3 data points before surfacing ratios or rating means.
+ * - Reports observations only (never claims verified rating gains or memory curves).
+ */
+export function computeTrainingProgress(
+  doc: Workspace,
+  nowMs: number,
+  zone = "UTC",
+): TrainingProgress {
+  const day = calendar(zone);
+  const weekStartDay = shift(day(nowMs / 1000), -6);
+  const recentStart = nowMs - 30 * DAY_MS;
+  const priorStart = nowMs - 60 * DAY_MS;
+
+  const sessions = {
+    total: doc.sessions.length,
+    planned: 0,
+    active: 0,
+    completed: 0,
+    abandoned: 0,
+  };
+  const outcomes = {
+    independent: 0,
+    hint: 0,
+    editorial: 0,
+    unknownLegacy: 0,
+    stuck: 0,
+    skipped: 0,
+    pending: 0,
+    knownCompleted: 0,
+    independentRate: null as number | null,
+  };
+  const recent7d = {
+    completed: 0,
+    independent: 0,
+    assisted: 0,
+    unknownLegacy: 0,
+    stuck: 0,
+    reviews: 0,
+  };
+
+  const allRatedSolved: number[] = [];
+  const recentRatedSolved: number[] = [];
+  const priorRatedSolved: number[] = [];
+
+  for (const s of doc.sessions) {
+    if (s.state === "Planned") sessions.planned += 1;
+    else if (s.state === "Active") sessions.active += 1;
+    else if (s.state === "Completed") sessions.completed += 1;
+    else if (s.state === "Abandoned") sessions.abandoned += 1;
+
+    const fallbackTime = s.ended ?? s.started ?? s.created;
+    for (const rawItem of s.items) {
+      const item = rawItem as WorkspaceAssignment;
+      const cls = classifyAssignment(item);
+      const ts = item.recordedAt ?? item.done ?? fallbackTime;
+      const inWeek = ts > 0 && ts <= nowMs && day(ts / 1000) >= weekStartDay;
+
+      if (cls === "independent") {
+        outcomes.independent += 1;
+        if (inWeek) {
+          recent7d.completed += 1;
+          recent7d.independent += 1;
+        }
+      } else if (cls === "hint") {
+        outcomes.hint += 1;
+        if (inWeek) {
+          recent7d.completed += 1;
+          recent7d.assisted += 1;
+        }
+      } else if (cls === "editorial") {
+        outcomes.editorial += 1;
+        if (inWeek) {
+          recent7d.completed += 1;
+          recent7d.assisted += 1;
+        }
+      } else if (cls === "unknown_completed") {
+        outcomes.unknownLegacy += 1;
+        if (inWeek) {
+          recent7d.completed += 1;
+          recent7d.unknownLegacy += 1;
+        }
+      } else if (cls === "stuck") {
+        outcomes.stuck += 1;
+        if (inWeek) recent7d.stuck += 1;
+      } else if (cls === "skipped") {
+        outcomes.skipped += 1;
+      } else {
+        outcomes.pending += 1;
+      }
+
+      if (isAssignmentCompleted(item) && typeof item.p.rating === "number") {
+        allRatedSolved.push(item.p.rating);
+        if (ts >= recentStart && ts <= nowMs) {
+          recentRatedSolved.push(item.p.rating);
+        } else if (ts >= priorStart && ts < recentStart) {
+          priorRatedSolved.push(item.p.rating);
+        }
+      }
+    }
+  }
+
+  outcomes.knownCompleted =
+    outcomes.independent + outcomes.hint + outcomes.editorial;
+  outcomes.independentRate =
+    outcomes.knownCompleted >= 3
+      ? outcomes.independent / outcomes.knownCompleted
+      : null;
+
+  allRatedSolved.sort((a, b) => a - b);
+
+  let reviews30d = 0;
+  let independentRecall30d = 0;
+  let assistedRecall30d = 0;
+  let forgot30d = 0;
+
+  for (const rawNote of Object.values(doc.notes)) {
+    const n = rawNote as WorkspaceNote;
+    for (const r of (n.reviews ?? []) as WorkspaceReview[]) {
+      if (r.at > nowMs) continue;
+      if (day(r.at / 1000) >= weekStartDay) recent7d.reviews += 1;
+      if (r.at >= recentStart) {
+        reviews30d += 1;
+        if (r.grade === "forgot" || !r.ok) {
+          forgot30d += 1;
+        } else if (r.grade === "hard" || r.assisted) {
+          assistedRecall30d += 1;
+        } else {
+          independentRecall30d += 1;
+        }
+      }
+    }
+  }
+
+  const queue = partitionRevisionQueue(doc, nowMs);
+
+  return {
+    sessions,
+    outcomes,
+    difficulty: {
+      ratedCompletedCount: allRatedSolved.length,
+      meanRating: allRatedSolved.length >= 3 ? mean(allRatedSolved) : null,
+      p75Rating:
+        allRatedSolved.length >= 3 ? percentile(allRatedSolved, 0.75) : null,
+      recent30dMeanRating:
+        recentRatedSolved.length >= 3 ? mean(recentRatedSolved) : null,
+      prior30dMeanRating:
+        priorRatedSolved.length >= 3 ? mean(priorRatedSolved) : null,
+      recent30dCount: recentRatedSolved.length,
+      prior30dCount: priorRatedSolved.length,
+    },
+    revision: {
+      reviews30d,
+      independentRecall30d,
+      assistedRecall30d,
+      forgot30d,
+      recallRate30d:
+        reviews30d >= 3 ? independentRecall30d / reviews30d : null,
+      dueRevisions: queue.counts.dueRevisions,
+      dueRetries: queue.counts.dueRetries,
+      bookmarks: queue.counts.bookmarks,
+      mastered: queue.counts.mastered,
+    },
+    recent7d,
   };
 }

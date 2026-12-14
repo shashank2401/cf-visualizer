@@ -196,3 +196,39 @@ table lock. One direct worker connection plus three API slots remains the limit.
   drain, keep workers stopped and fix forward or reconcile pending work from
   a verified backup. Before upgrading again, check for obsolete counters left
   by older writers. No private document format changes in this milestone.
+
+## Training V2 · Workspace V2 staged rollout and rollback (M5)
+
+Milestone 5 introduces strict dual-version (`V1` + `V2`) workspace JSONB
+validation with zero SQL schema changes beyond migration 008. Because an older
+strict V1-only release rejects V2 JSONB documents (`schemaVersion: 2`), deploy
+M5 in two stages and verify backups before enabling V2 writes:
+
+1. **Backup & restore verification:** Take a fresh PostgreSQL backup following
+   the [backup procedure](SECURITY.md#backup-and-restore-exercise) and verify a
+   clean restore into a disposable database, confirming `accounts` and
+   `workspaces` counts before touching production.
+2. **Stage 1 — Dual-reader deploy (`WORKSPACE_V2_WRITES=0`):**
+   - Set `WORKSPACE_V2_WRITES=0` in Render environment variables and deploy the
+     M5 commit.
+   - Verify `/api/auth/session` reports `workspaceSchema: { readerVersion: 2, writerVersion: 1 }`.
+   - Confirm existing V1 workspaces load cleanly, edits persist in strict V1
+     format, exports succeed, and V1→V2 upgrade writes are fenced (`409`).
+   - While in Stage 1 (zero V2 rows written), rollback to the prior M4 release
+     is safe because all persisted documents remain strict V1.
+3. **Stage 2 — Enable V2 writes (`WORKSPACE_V2_WRITES=1` or unset):**
+   - Remove `WORKSPACE_V2_WRITES=0` (or set `WORKSPACE_V2_WRITES=1`) and
+     restart the Render service.
+   - Verify `/api/auth/session` reports `workspaceSchema: { readerVersion: 2, writerVersion: 2 }`.
+   - Confirm upgraded workspaces persist `schemaVersion: 2`, stale V1 tabs are
+     fenced with `409` on write, guest imports preserve cloud-wins and quotas,
+     and `/api/private/export` streams V2 workspaces intact.
+4. **Rollback boundary after Stage 2:**
+   - **Do NOT roll back to a pre-M5 strict V1-only server after any V2 write
+     has occurred** — older strict V1 readers reject `schemaVersion: 2` JSONB
+     documents and would lock affected users out of their workspaces.
+   - If an incident occurs after Stage 2, either **fix forward** on a dual-reader
+     build or set `WORKSPACE_V2_WRITES=0` (which stops new V1→V2 upgrades while
+     continuing to read existing V2 workspaces safely). Full rollback to pre-M5
+     requires restoring the verified pre-Stage-2 database backup (losing post-backup
+     writes).

@@ -3,18 +3,10 @@ import {
   AlertTriangle,
   BookmarkCheck,
   BookmarkPlus,
-  BookOpen,
-  CalendarClock,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Clock as ClockIcon,
   Eye,
   EyeOff,
   HardDrive,
   Lock,
-  Play,
-  RotateCcw,
   Save,
   Sparkles,
   Trash2,
@@ -23,12 +15,37 @@ import { modes } from "./modes";
 import { useData } from "./data";
 import { drillOptions, type Section } from "./trainingRoutes";
 import { Clock, Identity, privateRequest } from "./Account";
-import { calendar, shift } from "./calendar";
+import {
+  abandonSession,
+  addBookmark,
+  applyReview,
+  clearAssignmentOutcome,
+  computeMistakeIntelligence,
+  computeTrainingProgress,
+  dismissPublicAc,
+  finishSessionWithWrapUp,
+  getActiveSession,
+  partitionRevisionQueue,
+  patchAssignmentMeta,
+  postponeNote,
+  problemId,
+  reactivateNote,
+  recordAssignmentOutcome,
+  retireAsMastered,
+  startSession,
+  type EvidenceMap,
+  type PartitionedQueueItem,
+} from "../server/learning";
 import {
   buildPracticeSignals,
+  documentSchemaVersion,
+  upgradeToV2,
   workspace,
+  workspaceV1,
   type Options,
   type Workspace,
+  type WorkspaceNote,
+  type WorkspaceSession,
 } from "../server/workspace";
 import type { Problem } from "../server/cf";
 import type {
@@ -56,11 +73,21 @@ import {
 import { Input } from "./components/ui/input";
 import { Skeleton } from "./components/ui/skeleton";
 import { EmptyState, ErrorState } from "./components/ui/state";
+import {
+  MistakePatternsPanel,
+  ProgressPanel,
+  TodayPanel,
+} from "./TrainingPanels";
+import { SessionRunner } from "./TrainingSession";
+import { RevisionCard } from "./TrainingRevision";
 
-type Plan = Workspace["sessions"][number];
-type Note = Workspace["notes"][string];
-type Snapshot = { version: number; document: Workspace };
-type Evidence = Record<string, [number, number]>;
+type Snapshot = {
+  version: number;
+  schemaVersion?: number;
+  writerVersion?: number;
+  document: Workspace;
+};
+
 type Result = {
   catalog: number;
   items: RecommendationItemV2[];
@@ -70,7 +97,15 @@ type Result = {
   diagnostics?: RecommendResultV2["diagnostics"];
 };
 
-const id = (p: Problem) => p.contestId + "/" + p.index;
+type RevFilter =
+  | "due"
+  | "retry"
+  | "upcoming"
+  | "bookmarks"
+  | "patterns"
+  | "mastered"
+  | "all";
+
 const empty = (): Workspace => ({ notes: {}, sessions: [] });
 
 const defaults: Options = {
@@ -93,17 +128,6 @@ const descriptions = [
   "Revisit unresolved official contest attempts (with labeled virtual fallback).",
 ];
 
-function noteFor(p: Problem): Note {
-  return {
-    p: p as Note["p"],
-    note: "",
-    mistake: "Unclassified",
-    assisted: false,
-    stage: 0,
-    due: 0,
-  };
-}
-
 function guestData(storage: string): Workspace {
   const current = localStorage.getItem(storage);
   if (current) return JSON.parse(current);
@@ -116,12 +140,55 @@ function guestData(storage: string): Workspace {
 }
 
 function sessionBadgeVariant(
-  state: Plan["state"],
+  state: WorkspaceSession["state"],
 ): "positive" | "accent" | "warning" | "outline" {
   if (state === "Completed") return "positive";
   if (state === "Active") return "accent";
   if (state === "Abandoned") return "outline";
   return "warning";
+}
+
+/**
+ * Keeps Stage 1 dual-reader-only servers (`WORKSPACE_V2_WRITES=0`) functional
+ * by projecting a V2 draft back to strict V1 only when the server explicitly
+ * reports `writerVersion === 1` and the stored cloud document is still V1.
+ */
+function projectForStage1V1(doc: Workspace): Workspace {
+  const notes: Record<string, unknown> = {};
+  for (const [k, raw] of Object.entries(doc.notes)) {
+    const n = raw as WorkspaceNote;
+    notes[k] = {
+      p: n.p,
+      note: n.note,
+      mistake: n.mistake,
+      assisted: n.assisted,
+      stage: n.stage,
+      due: n.due,
+      ...(n.reviews
+        ? { reviews: n.reviews.map((r) => ({ at: r.at, ok: r.ok })) }
+        : {}),
+    };
+  }
+  const sessions = doc.sessions.map((s) => ({
+    id: s.id,
+    created: s.created,
+    ...(s.started !== undefined ? { started: s.started } : {}),
+    ...(s.ended !== undefined ? { ended: s.ended } : {}),
+    state: s.state,
+    settings: s.settings,
+    items: s.items.map((item) => ({
+      p: item.p,
+      role: item.role,
+      ...(item.done !== undefined ? { done: item.done } : {}),
+      ...(item.method !== undefined ? { method: item.method } : {}),
+      ...(item.feedback !== undefined ? { feedback: item.feedback } : {}),
+    })),
+  }));
+  return workspaceV1.parse({
+    notes,
+    sessions,
+    ...(doc.settings ? { settings: doc.settings } : {}),
+  });
 }
 
 export default function Training({
@@ -140,7 +207,6 @@ export default function Training({
   const identity = useContext(Identity)!;
   const [user] = useState(identity.user);
   const zone = useContext(Clock);
-  const day = calendar(zone);
   const storage = "cf-work:" + h.toLowerCase();
 
   const [guest] = useState(() => {
@@ -160,17 +226,20 @@ export default function Training({
   const [selected, select] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [controller] = useState(() => new AbortController());
-  const [revFilter, setRevFilter] = useState<
-    "all" | "due" | "upcoming" | "reviewed"
-  >("all");
+  const [revFilter, setRevFilter] = useState<RevFilter>("all");
+  const [showAllDue, setShowAllDue] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
   const doc = snapshot?.document ?? empty();
+  const activeSession = getActiveSession(doc);
   const plan =
     doc.sessions.find((s) => s.id === selected) ??
-    doc.sessions.find((s) => s.state === "Active") ??
+    activeSession ??
     doc.sessions[0];
   const dirty = Object.keys(drafts).some(
     (k) => doc.notes[k] && drafts[k] !== doc.notes[k].note,
   );
+
   useEffect(() => {
     if (!dirty && !busy) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -185,9 +254,9 @@ export default function Training({
       window.removeEventListener("cf-before-account-change", block);
     };
   }, [dirty, busy]);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
   const endpoint = "workspace/" + h;
-  const { data: evidence } = useData<Evidence>(
+  const { data: evidence } = useData<EvidenceMap>(
     h + "/acceptances",
     version,
     ready && section === "practice" && plan?.state === "Active",
@@ -217,6 +286,14 @@ export default function Training({
     lock(true);
     fail("");
     try {
+      const serverWriter =
+        snapshot.writerVersion ?? identity.workspaceSchema?.writerVersion ?? 2;
+      const existingSchema = documentSchemaVersion(snapshot.document);
+      const outgoing =
+        !importGuest && user && serverWriter === 1 && existingSchema === 1
+          ? projectForStage1V1(document)
+          : document;
+
       if (user) {
         set(
           await privateRequest<Snapshot>(
@@ -224,7 +301,7 @@ export default function Training({
             endpoint,
             "PUT",
             {
-              document,
+              document: outgoing,
               version: snapshot.version,
               importGuest,
             },
@@ -232,7 +309,7 @@ export default function Training({
           ),
         );
       } else {
-        const checked = workspace.safeParse(document);
+        const checked = workspace.safeParse(outgoing);
         if (!checked.success) {
           throw Error(
             "Cannot save this workspace. Check the limits of 150 sessions, 500 saved problems and 4,000 characters per note.",
@@ -248,7 +325,11 @@ export default function Training({
         }
         const next = checked.data;
         localStorage.setItem(storage, JSON.stringify(next));
-        set({ document: next, version: snapshot.version + 1 });
+        set({
+          document: next,
+          version: snapshot.version + 1,
+          schemaVersion: documentSchemaVersion(next),
+        });
       }
       if (importGuest) mark(true);
     } catch (e) {
@@ -275,55 +356,49 @@ export default function Training({
     );
   }
 
+  const now = Date.now();
   const nextSession =
-    doc.sessions.find((s) => s.state === "Active") ??
-    doc.sessions.find((s) => s.state === "Planned");
-  function openPlan(s?: Plan) {
+    activeSession ?? doc.sessions.find((s) => s.state === "Planned");
+  const queue = partitionRevisionQueue(doc, now);
+  const mistakes = computeMistakeIntelligence(doc, now);
+  const progress = computeTrainingProgress(doc, now, zone);
+
+  function openPlan(s?: WorkspaceSession) {
     select(s?.id ?? "");
     navigate("/training/practice");
   }
-  const notes = Object.values(doc.notes).sort((a, b) => a.due - b.due);
-  const now = Date.now();
-  const week = shift(day(now / 1000), -6);
-  const recent = doc.sessions
-    .flatMap((s) => s.items)
-    .filter((i) => i.done && day(i.done / 1000) >= week);
 
-  const dueNotes = notes.filter((n) => n.due <= now);
-  const upcomingNotes = notes.filter((n) => n.due > now);
-  const reviewedNotes = notes.filter((n) => n.stage > 0);
-  const visibleNotes =
-    revFilter === "due"
-      ? dueNotes
-      : revFilter === "upcoming"
-        ? upcomingNotes
-        : revFilter === "reviewed"
-          ? reviewedNotes
-          : notes;
-
-  function update(s: Plan) {
-    const all = doc.sessions.map((x) => (x.id === s.id ? s : x));
-    const saved = { ...doc.notes };
-    for (const item of s.items) {
-      const k = id(item.p);
-      if (item.done && !saved[k]) {
-        saved[k] = {
-          ...noteFor(item.p),
-          assisted: item.method === "Editorial",
-          stage: 1,
-          due: item.done + 86400000,
-        };
-      }
-      if (item.method === "Editorial") {
-        saved[k] = { ...saved[k], assisted: true };
-      }
-    }
-    return write({ ...doc, notes: saved, sessions: all });
+  function openRevision(filter: RevFilter) {
+    setRevFilter(filter);
+    navigate("/training/revision");
   }
+
+  const allQueueItems: PartitionedQueueItem[] = [
+    ...queue.dueRevisions,
+    ...queue.retryReminders,
+    ...queue.upcomingRevisions,
+    ...queue.bookmarks,
+    ...queue.mastered,
+  ];
+
+  const visibleItems: PartitionedQueueItem[] =
+    revFilter === "due"
+      ? showAllDue
+        ? queue.dueRevisions
+        : queue.focusBatch
+      : revFilter === "retry"
+        ? queue.retryReminders
+        : revFilter === "upcoming"
+          ? queue.upcomingRevisions
+          : revFilter === "bookmarks"
+            ? queue.bookmarks
+            : revFilter === "mastered"
+              ? queue.mastered
+              : allQueueItems;
 
   return (
     <div className="space-y-4">
-      {/* Workspace Storage & Weekly Activity Banner */}
+      {/* Workspace Storage & 7d Activity Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
         <div className="flex items-start gap-2.5 min-w-0">
           <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted">
@@ -345,13 +420,14 @@ export default function Training({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 font-mono text-xs">
+        <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
           <Badge variant="default">
-            <strong className="text-fg">{recent.length}</strong> completed
+            <strong className="text-fg">{progress.recent7d.completed}</strong>{" "}
+            completed
           </Badge>
           <span className="text-muted">
-            {recent.filter((i) => i.method === "Editorial").length} assisted /
-            7d
+            {progress.recent7d.independent} indep · {progress.recent7d.assisted}{" "}
+            assisted · {progress.recent7d.reviews} rev / 7d
           </span>
         </div>
       </div>
@@ -390,120 +466,37 @@ export default function Training({
 
       <fieldset disabled={busy} className="min-w-0 border-0 p-0 m-0 space-y-4">
         {section === "today" ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle>
-                  {nextSession
-                    ? nextSession.state + " session"
-                    : "Next practice"}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <p className="text-sm text-muted">
-                  {nextSession
-                    ? nextSession.settings.mode +
-                      " · " +
-                      nextSession.items.filter((i) => i.done).length +
-                      " of " +
-                      nextSession.items.length +
-                      " complete · " +
-                      nextSession.settings.minutes +
-                      " min budget"
-                    : "Build a set from your public history and saved practice feedback."}
-                </p>
-                <Button variant="primary" onClick={() => openPlan(nextSession)}>
-                  <Play className="h-4 w-4" />
-                  {nextSession?.state === "Active"
-                    ? "Resume session"
-                    : nextSession
-                      ? "Open planned session"
-                      : "Plan practice"}
-                </Button>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle>Revision queue</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <p className="text-sm text-muted">
-                  {notes.length
-                    ? dueNotes.length +
-                      " due now · " +
-                      upcomingNotes.length +
-                      " upcoming"
-                    : "Save a practice problem to start your journal."}
-                </p>
-                <Button
-                  onClick={() => {
-                    setRevFilter(dueNotes.length ? "due" : "all");
-                    navigate("/training/revision");
-                  }}
-                >
-                  <CalendarClock className="h-4 w-4" />
-                  {dueNotes.length ? "Review due problems" : "Open journal"}
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
+          <TodayPanel
+            nextSession={nextSession}
+            queue={queue}
+            progress={progress}
+            mistakes={mistakes}
+            onOpenPlan={openPlan}
+            onOpenRevision={openRevision}
+          />
         ) : section === "progress" ? (
-          <Card>
-            <CardHeader>
-              <CardTitle>Session history · {doc.sessions.length}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {!doc.sessions.length ? (
-                <EmptyState
-                  title="No sessions saved yet"
-                  description="Save a practice set to track its status and completed problems here."
-                  action={
-                    <Button onClick={() => openPlan()}>Plan practice</Button>
-                  }
-                />
-              ) : (
-                <ul className="divide-y divide-border">
-                  {doc.sessions.map((s) => (
-                    <li
-                      key={s.id}
-                      className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 font-medium">
-                          {s.settings.mode}
-                          <Badge variant={sessionBadgeVariant(s.state)}>
-                            {s.state}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-muted">
-                          {new Date(s.created).toLocaleString(undefined, {
-                            timeZone: zone,
-                          })}{" "}
-                          · {s.items.filter((i) => i.done).length} /{" "}
-                          {s.items.length} complete
-                        </p>
-                      </div>
-                      <Button size="sm" onClick={() => openPlan(s)}>
-                        Open session
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
+          <ProgressPanel
+            doc={doc}
+            progress={progress}
+            mistakes={mistakes}
+            zone={zone}
+            onOpenPlan={openPlan}
+            onOpenPatterns={() => openRevision("patterns")}
+          />
         ) : section === "revision" ? (
           <>
-            {/* Revision Summary & Filter Strip */}
+            {/* Revision Queue Header & Filter Tabs */}
             <Card>
               <CardHeader className="flex-wrap">
                 <div>
                   <CardTitle>
-                    Spaced repetition queue · {dueNotes.length} due today
+                    Adaptive revision & journal · {queue.counts.dueRevisions}{" "}
+                    due today
                   </CardTitle>
                   <CardDescription>
-                    Success advances the next review in 1, 3, 7, 14, then 30
-                    days. A miss resets the interval and keeps the problem due.
+                    Spaced recall separates due revisions, retry reminders for
+                    unresolved attempts, and saved bookmarks. Intervals are
+                    interpretable heuristics, not memory guarantees.
                   </CardDescription>
                 </div>
                 <div
@@ -513,10 +506,16 @@ export default function Training({
                 >
                   {(
                     [
-                      ["all", `All (${notes.length})`],
-                      ["due", `Due now (${dueNotes.length})`],
-                      ["upcoming", `Upcoming (${upcomingNotes.length})`],
-                      ["reviewed", `Reviewed (${reviewedNotes.length})`],
+                      ["all", `All (${queue.counts.total})`],
+                      ["due", `Due now (${queue.counts.dueRevisions})`],
+                      [
+                        "retry",
+                        `Retry reminders (${queue.counts.retryReminders})`,
+                      ],
+                      ["upcoming", `Upcoming (${queue.counts.upcomingRevisions})`],
+                      ["bookmarks", `Bookmarks (${queue.counts.bookmarks})`],
+                      ["patterns", "Mistake patterns"],
+                      ["mastered", `Mastered (${queue.counts.mastered})`],
                     ] as const
                   ).map(([k, label]) => (
                     <button
@@ -537,41 +536,106 @@ export default function Training({
               </CardHeader>
             </Card>
 
-            {!notes.length ? (
+            {revFilter === "patterns" ? (
+              <MistakePatternsPanel mistakes={mistakes} />
+            ) : !queue.counts.total ? (
               <EmptyState
                 title="No saved problems in revision yet"
-                description="Save a problem from Practice or mark a session item solved to start tracking mistakes and spaced-repetition reviews."
+                description="Bookmark a problem from Practice or finish a session to queue revisions, retry reminders, and mistake reflections."
               />
-            ) : !visibleNotes.length ? (
+            ) : !visibleItems.length ? (
               <EmptyState
                 title="No problems in this view"
-                description="Switch to another revision filter to inspect scheduled or completed problems."
+                description="Switch to another filter tab to inspect scheduled revisions, retry reminders, bookmarks, or mastered problems."
                 action={
                   <Button size="sm" onClick={() => setRevFilter("all")}>
-                    Show all ({notes.length})
+                    Show all ({queue.counts.total})
                   </Button>
                 }
               />
             ) : (
               <div className="space-y-3">
-                {visibleNotes.map((n) => (
-                  <Journal
-                    key={id(n.p)}
-                    note={n}
-                    draft={drafts[id(n.p)] ?? n.note}
-                    edit={(value) =>
-                      setDrafts((old) => ({ ...old, [id(n.p)]: value }))
-                    }
-                    zone={zone}
-                    now={now}
-                    save={(next) => {
-                      const saved = { ...doc.notes };
-                      if (next) saved[id(n.p)] = next;
-                      else delete saved[id(n.p)];
-                      return write({ ...doc, notes: saved });
-                    }}
-                  />
-                ))}
+                {revFilter === "due" && queue.remainingDue.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/30 bg-accent-soft px-3.5 py-2 text-xs text-fg">
+                    <span>
+                      Today&apos;s focus batch shows the{" "}
+                      <strong>{queue.focusBatch.length}</strong> highest-priority
+                      due revisions ({queue.remainingDue.length} more queued).
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      onClick={() => setShowAllDue((v) => !v)}
+                    >
+                      {showAllDue
+                        ? `Focus on top ${queue.focusBatch.length}`
+                        : `Show all ${queue.dueRevisions.length} due`}
+                    </Button>
+                  </div>
+                )}
+
+                {visibleItems.map((item) => {
+                  const pid = item.id;
+                  const n = item.note;
+                  return (
+                    <RevisionCard
+                      key={pid}
+                      item={item}
+                      draft={drafts[pid] ?? n.note}
+                      edit={(value) =>
+                        setDrafts((old) => ({ ...old, [pid]: value }))
+                      }
+                      zone={zone}
+                      now={now}
+                      onSaveMeta={async (patch) => {
+                        const base = upgradeToV2(doc);
+                        const cur = base.notes[pid] as WorkspaceNote | undefined;
+                        if (!cur) return;
+                        const ts = Date.now();
+                        const mistakeChanged =
+                          patch.mistake !== undefined &&
+                          patch.mistake !== cur.mistake &&
+                          patch.mistake !== "Unclassified";
+                        const updated: WorkspaceNote = {
+                          ...cur,
+                          ...(patch.note !== undefined ? { note: patch.note } : {}),
+                          ...(patch.mistake !== undefined
+                            ? { mistake: patch.mistake }
+                            : {}),
+                          ...(patch.assisted !== undefined
+                            ? { assisted: patch.assisted }
+                            : {}),
+                          ...(mistakeChanged ? { mistakeAt: ts } : {}),
+                        };
+                        await write({
+                          ...base,
+                          notes: { ...base.notes, [pid]: updated },
+                        });
+                      }}
+                      onReview={(grade, draftNote) =>
+                        write(
+                          applyReview(doc, pid, grade, Date.now(), {
+                            noteDraft: draftNote,
+                          }),
+                        )
+                      }
+                      onPostpone={(days) =>
+                        write(postponeNote(doc, pid, days, Date.now()))
+                      }
+                      onRetire={() =>
+                        write(retireAsMastered(doc, pid, Date.now()))
+                      }
+                      onReactivate={() =>
+                        write(reactivateNote(doc, pid, Date.now()))
+                      }
+                      onRemove={() => {
+                        const saved = { ...doc.notes };
+                        delete saved[pid];
+                        return write({ ...doc, notes: saved });
+                      }}
+                    />
+                  );
+                })}
               </div>
             )}
           </>
@@ -619,15 +683,55 @@ export default function Training({
                 </CardHeader>
 
                 <CardContent>
-                  <Session
+                  <SessionRunner
                     key={plan.id}
-                    value={plan}
-                    update={update}
+                    session={plan}
+                    conflictingActive={
+                      activeSession && activeSession.id !== plan.id
+                        ? activeSession
+                        : undefined
+                    }
                     evidence={ready ? evidence : undefined}
+                    onSelectSession={(sid) => select(sid)}
+                    onStart={() =>
+                      write(startSession(doc, plan.id, Date.now()))
+                    }
+                    onRecordOutcome={(index, input) =>
+                      write(
+                        recordAssignmentOutcome(
+                          doc,
+                          plan.id,
+                          index,
+                          input,
+                          Date.now(),
+                        ),
+                      )
+                    }
+                    onPatchMeta={(index, patch) =>
+                      write(patchAssignmentMeta(doc, plan.id, index, patch))
+                    }
+                    onClearOutcome={(index) =>
+                      write(clearAssignmentOutcome(doc, plan.id, index))
+                    }
+                    onDismissAc={(index, acAt) =>
+                      write(dismissPublicAc(doc, plan.id, index, acAt))
+                    }
+                    onFinish={(choices) =>
+                      write(
+                        finishSessionWithWrapUp(
+                          doc,
+                          plan.id,
+                          choices,
+                          Date.now(),
+                        ),
+                      )
+                    }
+                    onAbandon={() =>
+                      write(abandonSession(doc, plan.id, Date.now()))
+                    }
                   />
                 </CardContent>
 
-                {/* Accessible Radix confirmation dialog replacing window.confirm */}
                 <Dialog
                   open={confirmDeleteOpen}
                   onOpenChange={setConfirmDeleteOpen}
@@ -692,225 +796,6 @@ export default function Training({
           </>
         )}
       </fieldset>
-    </div>
-  );
-}
-
-function Session({
-  value: s,
-  update,
-  evidence,
-}: {
-  value: Plan;
-  update: (s: Plan) => Promise<void>;
-  evidence?: Evidence;
-}) {
-  const [now, tick] = useState(Date.now);
-  useEffect(() => {
-    if (s.state !== "Active") return;
-    const timer = setInterval(() => tick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [s.state]);
-
-  const closed = !!s.ended;
-  const items = s.items;
-  function candidate(item: Plan["items"][number]) {
-    const accepted = evidence?.[id(item.p)];
-    if (closed || s.state !== "Active" || item.done || !s.started || !accepted)
-      return;
-    // A repeat solve can have a lifetime first OK before this session.
-    const [first, latest] = accepted;
-    if (first > s.started) return first;
-    if (latest > s.started) return latest;
-  }
-  const done = items.filter((i) => i.done).length;
-  const pct = items.length ? Math.round((done / items.length) * 100) : 0;
-  const elapsed = s.started
-    ? Math.max(0, Math.floor(((s.ended ?? now) - s.started) / 1000))
-    : 0;
-
-  function patch(index: number, change: Partial<Plan["items"][number]>) {
-    return update({
-      ...s,
-      items: s.items.map((item, i) =>
-        i === index ? { ...item, ...change } : item,
-      ),
-    });
-  }
-
-  return (
-    <div className="space-y-4">
-      {/* Progress Bar & Elapsed Timer */}
-      <div className="space-y-2 rounded-md border border-border bg-surface/50 px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-mono font-semibold text-fg">
-            {done} / {items.length} complete
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-mono text-muted">
-            <ClockIcon className="h-3.5 w-3.5" />
-            {Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed ·{" "}
-            {s.settings.minutes} min budget
-          </span>
-        </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
-          <div
-            className="h-full rounded-full bg-accent transition-all"
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-        <p className="text-[11px] text-muted">
-          Elapsed time includes breaks. A public acceptance does not prove who
-          solved a problem or whether they used help. Confirm only your own
-          work.
-        </p>
-      </div>
-
-      {/* Session Problem List */}
-      <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
-        {items.map((item, i) => (
-          <div
-            key={id(item.p)}
-            className="flex flex-wrap items-center justify-between gap-3 bg-card px-3.5 py-3"
-          >
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="accent" className="font-mono text-[10px]">
-                  {item.role}
-                </Badge>
-                <RatingPill rating={item.p.rating} />
-                {(evidence?.[id(item.p)]?.[0] ?? Infinity) <= s.created && (
-                  <Badge variant="outline">Previously solved</Badge>
-                )}
-              </div>
-              <div className="text-sm">
-                <ProblemLink p={item.p} showExternal />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {candidate(item) && (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-                  Public AC detected
-                  <Button
-                    size="xs"
-                    onClick={() =>
-                      void patch(i, {
-                        done: candidate(item),
-                        method: "Public AC",
-                      })
-                    }
-                  >
-                    Confirm my solve
-                  </Button>
-                </div>
-              )}
-              {item.done ? (
-                <Badge
-                  variant={item.method === "Editorial" ? "warning" : "positive"}
-                >
-                  {item.method}
-                </Badge>
-              ) : !closed && s.started ? (
-                <>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    onClick={() =>
-                      void patch(i, { done: Date.now(), method: "Manual" })
-                    }
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
-                    Mark solved
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    onClick={() =>
-                      void patch(i, { done: Date.now(), method: "Editorial" })
-                    }
-                  >
-                    <BookOpen className="h-3.5 w-3.5 text-warning" />
-                    Used editorial
-                  </Button>
-                </>
-              ) : null}
-
-              {!closed && (
-                <select
-                  aria-label={"Difficulty feedback " + (i + 1)}
-                  value={item.feedback ?? ""}
-                  onChange={(e) =>
-                    void patch(i, {
-                      feedback: e.target.value as typeof item.feedback,
-                    })
-                  }
-                  className="h-7 rounded-md border border-border bg-card-elevated px-2 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
-                >
-                  <option value="" disabled>
-                    Feedback
-                  </option>
-                  <option value="Hard">Hard</option>
-                  <option value="Right">Right</option>
-                  <option value="Easy">Easy</option>
-                </select>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Session Lifecycle Controls */}
-      {!closed && (
-        <div className="flex flex-wrap items-center gap-2">
-          {!s.started ? (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() =>
-                void update({
-                  ...s,
-                  items,
-                  started: Date.now(),
-                  state: "Active",
-                })
-              }
-            >
-              <Play className="h-3.5 w-3.5" />
-              Start practice
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() =>
-                void update({
-                  ...s,
-                  items,
-                  ended: Date.now(),
-                  state: "Completed",
-                })
-              }
-            >
-              <Check className="h-3.5 w-3.5" />
-              Finish session
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant="default"
-            onClick={() =>
-              void update({
-                ...s,
-                items,
-                ended: Date.now(),
-                state: "Abandoned",
-              })
-            }
-          >
-            Abandon
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
@@ -994,15 +879,19 @@ function Generator({
 
   function plan() {
     if (!result) return;
-    const s: Plan = {
+    const base = upgradeToV2(doc);
+    const s: WorkspaceSession = {
       id: crypto.randomUUID(),
       created: Date.now(),
       state: "Planned",
-      items: result.items.map((i) => ({ p: i.p as Note["p"], role: i.role })),
+      items: result.items.map((i) => ({
+        p: i.p as WorkspaceNote["p"],
+        role: i.role,
+      })),
       settings: options,
     };
     select(s.id);
-    void save({ ...doc, settings: options, sessions: [s, ...doc.sessions] });
+    void save({ ...base, settings: options, sessions: [s, ...base.sessions] });
     show(undefined);
   }
 
@@ -1270,7 +1159,7 @@ function Generator({
               <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
                 {result.items.map((item, idx) => {
                   const { p, role } = item;
-                  const pid = id(p);
+                  const pid = problemId(p);
                   const isSaved = !!doc.notes[pid];
                   const itemRevealed = reveal || !!revealedItems[pid];
                   const displaySummary = item.publicSummary ?? item.summary;
@@ -1345,20 +1234,18 @@ function Generator({
                           variant={isSaved ? "secondary" : "default"}
                           disabled={isSaved}
                           onClick={() =>
-                            void save({
-                              ...doc,
-                              notes: { ...doc.notes, [pid]: noteFor(p) },
-                            })
+                            void save(addBookmark(doc, p as Problem, Date.now()))
                           }
                         >
                           {isSaved ? (
                             <>
                               <BookmarkCheck className="h-3.5 w-3.5 text-positive" />
-                              Saved
+                              Bookmarked
                             </>
                           ) : (
                             <>
-                              <BookmarkPlus className="h-3.5 w-3.5" />+ Save
+                              <BookmarkPlus className="h-3.5 w-3.5" />
+                              + Bookmark
                             </>
                           )}
                         </Button>
@@ -1372,203 +1259,5 @@ function Generator({
         </Card>
       )}
     </div>
-  );
-}
-
-function Journal({
-  draft,
-  edit,
-  note: n,
-  save,
-  zone,
-  now,
-}: {
-  draft: string;
-  edit: (value: string) => void;
-  note: Note;
-  save: (value: Note | null) => Promise<void>;
-  zone: string;
-  now: number;
-}) {
-  const [showHistory, setShowHistory] = useState(false);
-
-  const isDue = n.due <= now;
-  const dirty = draft !== n.note;
-
-  function revise(ok: boolean) {
-    const at = Date.now();
-    return save({
-      ...n,
-      note: draft,
-      stage: ok ? n.stage + 1 : 0,
-      due: ok ? at + 86400000 * ([1, 3, 7, 14][n.stage] ?? 30) : 0,
-      reviews: [{ at, ok }, ...(n.reviews ?? [])].slice(0, 500),
-    });
-  }
-
-  return (
-    <Card>
-      <CardHeader className="flex-wrap">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <ProblemLink p={n.p} showExternal className="text-sm" />
-            <RatingPill rating={n.p.rating} />
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <Badge
-              variant={isDue ? "warning" : "positive"}
-              className="font-mono text-[10px]"
-            >
-              <CalendarClock className="h-3 w-3" />
-              {n.due && !isDue
-                ? `Review ${calendar(zone)(n.due / 1000)}`
-                : "Due now"}
-            </Badge>
-            <span className="font-mono text-[11px]">
-              {n.stage} consecutive success{n.stage === 1 ? "" : "es"}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Mistake category"
-            value={n.mistake}
-            onChange={(e) => void save({ ...n, mistake: e.target.value })}
-            className="h-8 rounded-md border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
-          >
-            {[
-              ...new Set([
-                n.mistake,
-                "Unclassified",
-                "Missed observation",
-                "Incorrect algorithm",
-                "Implementation bug",
-                "Edge case",
-                "Complexity",
-                "Math",
-                "Misread statement",
-                "Time management",
-                "Other",
-              ]),
-            ].map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-
-          <label className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface/60 px-2.5 py-1.5 text-xs text-fg cursor-pointer">
-            <input
-              type="checkbox"
-              checked={n.assisted}
-              onChange={(e) => void save({ ...n, assisted: e.target.checked })}
-              className="h-3.5 w-3.5 accent-[var(--accent-solid)]"
-            />
-            <span>Used editorial</span>
-          </label>
-        </div>
-      </CardHeader>
-
-      <CardContent className="space-y-3">
-        <textarea
-          aria-label="Mistake journal"
-          maxLength={4000}
-          rows={3}
-          placeholder="What observation, invariant, or edge case would help next time?"
-          value={draft}
-          onChange={(e) => edit(e.target.value)}
-          className="w-full rounded-md border border-border bg-card-elevated px-3 py-2 text-xs leading-relaxed text-fg placeholder:text-subtle focus-visible:border-accent focus-visible:outline-none"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              size="xs"
-              variant="default"
-              disabled={!dirty}
-              onClick={() => void save({ ...n, note: draft })}
-            >
-              <Save className="h-3 w-3" />
-              Save note
-            </Button>
-            {dirty && (
-              <Button size="xs" variant="ghost" onClick={() => edit(n.note)}>
-                Discard edit
-              </Button>
-            )}
-            <Button
-              size="xs"
-              variant="primary"
-              onClick={() => void revise(true)}
-            >
-              <Check className="h-3 w-3" />
-              {n.stage ? "Reviewed" : "Complete"}
-            </Button>
-            <Button
-              size="xs"
-              variant="default"
-              onClick={() => void revise(false)}
-            >
-              <RotateCcw className="h-3 w-3" />
-              Missed · reset
-            </Button>
-            <Button
-              size="xs"
-              variant="default"
-              onClick={() => void save({ ...n, due: Date.now() + 86400000 })}
-            >
-              In 24 hours
-            </Button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {(n.reviews?.length ?? 0) > 0 && (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => setShowHistory((v) => !v)}
-                aria-expanded={showHistory}
-              >
-                Review history ({n.reviews?.length ?? 0})
-                <ChevronDown
-                  className={cn(
-                    "h-3 w-3 transition-transform",
-                    showHistory && "rotate-180",
-                  )}
-                />
-              </Button>
-            )}
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => void save(null)}
-              className="text-muted hover:text-negative"
-            >
-              <Trash2 className="h-3 w-3" />
-              Remove
-            </Button>
-          </div>
-        </div>
-
-        {showHistory && (n.reviews?.length ?? 0) > 0 && (
-          <div className="divide-y divide-border/60 rounded-md border border-border bg-surface/40 px-3 py-1.5 text-xs">
-            {n.reviews!.map((r) => (
-              <div
-                key={r.at}
-                className="flex items-center justify-between gap-2 py-1.5 font-mono text-[11px]"
-              >
-                <span className="text-muted">
-                  {new Date(r.at).toLocaleString(undefined, { timeZone: zone })}
-                </span>
-                <Badge variant={r.ok ? "positive" : "negative"}>
-                  {r.ok ? "Success" : "Missed"}
-                </Badge>
-              </div>
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
   );
 }

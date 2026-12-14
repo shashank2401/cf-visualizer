@@ -19,6 +19,45 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
+## Training V2 · Milestone 5
+
+Implemented on `training-v2` on top of Milestone 4 (`1486964`) across three
+focused checkpoints:
+
+- **M5A (`c74ec60`):** Strict dual-version `workspaceV1`/`workspaceV2` reader &
+  validator (`server/workspace.ts`), non-mutating legacy normalizers (preserving
+  legacy `Manual`/`Public AC` as unknown assistance and legacy note due semantics),
+  mixed-version `mergeGuest`, `WORKSPACE_V2_WRITES` staged rollout gate, and
+  HTTP `409` fencing against stale V1 writers overwriting V2 workspaces
+  (`server/auth.ts`, `tests/workspace-compat.test.ts`).
+- **M5B (`fa422b6`):** Pure lifecycle & adaptive revision engine
+  (`server/learning.ts`, `tests/learning.test.ts`) with single-active-session
+  guard, 5 per-problem outcomes with stable `eventId` edits/undo, explicit
+  per-item Public AC confirmation/dismissal, lightweight wrap-up with selective
+  enqueue defaults, Bookmarks vs Retry Reminders vs Revision separation,
+  CP-calibrated 4-grade SM-2 scheduling, explicit Mastered retirement +
+  reactivation, and top-5 daily focus batching.
+- **M5C (HEAD):** Closed-loop `buildPracticeSignals()` consuming V2 outcomes and
+  feeding private stuck items into `Retry` mode while preserving `everCompleted`
+  and deduplicating `sourceEventId`-linked reflections; Mistake Intelligence
+  (30d vs prior 30d, Mistake × Topic fractional attribution, `< 3` insufficient
+  evidence gate) and honest Training Progress; upgraded Today, Practice,
+  Revision & Journal, and Progress & History views (`src/Training.tsx`,
+  `src/TrainingSession.tsx`, `src/TrainingRevision.tsx`, `src/TrainingPanels.tsx`).
+- **Validation:** Local Node 24.24.0, pnpm 11.25.0, PostgreSQL 16 and Chromium
+  passed `pnpm migrate`, `pnpm lint`, `pnpm typecheck`, `pnpm build` (2.42s),
+  **87/87** Vitest tests (12 files), **14/14** Playwright workflows (including
+  full `Generate → Save → Start → Outcome → Wrap-up → Revise → Next session`
+  loop), `pnpm audit` (0 vulnerabilities), and `git diff --check`.
+- **Operational rollout & unresolved items:** See
+  [Workspace V2 staged rollout](LAUNCH_CHECKLIST.md#training-v2--workspace-v2-staged-rollout-and-rollback-m5)
+  (backup/restore → Stage 1 `WORKSPACE_V2_WRITES=0` → Stage 2 enable V2 writes;
+  never roll back to strict V1-only reader after V2 writes occur). No live
+  OAuth provider test, production deploy, or merge into `main` was performed.
+- **Next steps (only when approved):** Independent final review across M1–M5 on
+  `training-v2`, staging/production backup drill, and user-approved staged
+  rollout.
+
 ## Training V2 · Milestone 4
 
 Based on `e659367` on `training-v2`. Explore is public. `/training` now hosts

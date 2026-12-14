@@ -77,10 +77,10 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await expect(page.getByText(/1 failed/)).toBeVisible();
   await enterPractice(page);
   await page.getByText("Generate session").click();
-  await page.getByText("+ Save").click();
+  await page.getByText("+ Bookmark").click();
   await page.getByRole("link", { name: "Revision & Journal" }).click();
   await page.getByLabel("Mistake journal").fill("Check bounds");
-  await page.getByRole("button", { name: "Complete" }).click();
+  await page.getByRole("button", { name: /^Good \(/ }).click();
   await page.reload();
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Check bounds");
   await page.getByRole("link", { name: "Explore", exact: true }).click();
@@ -159,7 +159,7 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
   // Practice session deletion uses accessible Radix confirmation dialog (no window.confirm)
   await enterPractice(page);
   await page.getByText("Generate session").click();
-  await page.getByText("+ Save").click();
+  await page.getByText("+ Bookmark").click();
   await page.getByText("Save session").click();
   await page.getByRole("button", { name: "Delete session" }).click();
   await expect(
@@ -168,10 +168,13 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
   await page.getByRole("button", { name: "Confirm delete" }).click();
   await expect(page.getByText("My sessions")).toHaveCount(0);
 
-  // Revision Due / Upcoming filter buttons work without errors
+  // Untouched bookmarks must appear in Bookmarks, never as overdue revision tasks
   await page.getByRole("link", { name: "Revision & Journal" }).click();
   await expect(
-    page.getByRole("button", { name: /Due now \(1\)/ }),
+    page.getByRole("button", { name: /Due now \(0\)/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Bookmarks \(1\)/ }),
   ).toBeVisible();
   await page.getByRole("button", { name: /Upcoming \(0\)/ }).click();
   await expect(page.getByText("No problems in this view")).toBeVisible();
@@ -601,8 +604,59 @@ test("switching away from an active guest session cancels the old generation and
   await page.reload();
   await expect(page.getByText("Previously solved")).toBeVisible();
   await expect(page.getByText("0 / 1 complete")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm my solve" }).click();
+  await page.getByRole("button", { name: "Independent" }).click();
   await page.reload();
   await expect(page.getByText("1 / 1 complete")).toBeVisible();
-  await expect(page.getByText("Public AC", { exact: true })).toBeVisible();
+  await expect(page.getByText("Independent", { exact: true })).toBeVisible();
+});
+
+test("M5 full adaptive learning loop: Generate -> Save -> Start -> Outcome -> Wrap-up -> Revise -> Next session with updated feedback", async ({
+  page,
+}) => {
+  await page.goto("/u/sample/practice");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+
+  // 1. Generate & Save session
+  await page.getByText("Generate session").click();
+  await page.getByText("Save session").click();
+
+  // 2. Start session & record editorial outcome
+  await page.getByText("Start practice").click();
+  await page.getByRole("button", { name: "Used editorial" }).click();
+  await expect(page.getByText("Editorial", { exact: true })).toBeVisible();
+
+  // 3. Open lightweight wrap-up dialog, tag mistake & takeaway, keep Revision queued
+  await page.getByRole("button", { name: "Wrap up & finish" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Session wrap-up" }),
+  ).toBeVisible();
+  await page.getByLabel("Wrap-up mistake 1").selectOption("Incorrect algorithm");
+  await page.getByLabel("Wrap-up takeaway 1").fill("Check base case");
+  await page.getByRole("button", { name: "Confirm & complete" }).click();
+  await expect(page.getByText("Completed", { exact: true })).toBeVisible();
+
+  // 4. Open Revision & Journal, verify queued revision & grade with SM-2 "Good"
+  await page.getByRole("link", { name: "Revision & Journal" }).click();
+  await expect(
+    page.getByRole("button", { name: /Upcoming \(1\)/ }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Mistake journal")).toHaveValue("Check base case");
+  await page.getByRole("button", { name: /^Good \(/ }).click();
+  await expect(page.getByText(/Review history \(1\)/)).toBeVisible();
+
+  // 5. Check Progress & History displays recorded editorial solve & 30d recall activity
+  await page.getByRole("link", { name: "Progress & History" }).click();
+  await expect(page.getByText(/0 hint · 1 editorial/)).toBeVisible();
+  await expect(page.getByText(/1 review in 30d/)).toBeVisible();
+
+  // 6. Generate another session and verify updated feedbackProfile & completedIds exclusion!
+  await page.getByRole("link", { name: "Practice" }).click();
+  const nextReq = page.waitForRequest("**/api/sample/practice");
+  await page.getByText("Generate session").click();
+  const body = (await nextReq).postDataJSON();
+  expect(body.exclusions.completedIds).toContain("1/A");
+  expect(body.feedbackProfile.mistakeCounts).toMatchObject({
+    "Incorrect algorithm": 1,
+  });
+  expect(body.feedbackProfile.global).toBeLessThan(0);
 });

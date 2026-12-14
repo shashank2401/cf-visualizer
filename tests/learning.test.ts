@@ -11,7 +11,9 @@ import {
   canGraduateMastered,
   canStartSession,
   clearAssignmentOutcome,
+  computeMistakeIntelligence,
   computeNextSchedule,
+  computeTrainingProgress,
   defaultEnqueueChoice,
   detectPublicAcCandidate,
   dismissPublicAc,
@@ -24,6 +26,7 @@ import {
   startSession,
 } from "../server/learning.ts";
 import {
+  buildPracticeSignals,
   classifyAssignment,
   isAssignmentCompleted,
   normalizeNote,
@@ -33,6 +36,8 @@ import {
   type WorkspaceV1,
   type WorkspaceV2,
 } from "../server/workspace.ts";
+import { recommendV2 } from "../server/recommend.ts";
+import { randomUUID } from "node:crypto";
 
 const T0 = 1_750_000_000_000;
 const S1 = "00000000-0000-4000-8000-000000000011";
@@ -573,5 +578,399 @@ describe("M5B selective enqueue defaults, bookmarks, and adaptive SM-2 revision"
     expect(legacyQ.counts.dueRevisions).toBe(1);
     expect(legacyQ.dueRevisions[0].kind).toBe("legacy");
     expect(normalizeNote(legacyV1.notes["1700/A"]).kind).toBe("legacy");
+  });
+});
+
+describe("M5C closed feedback loop, mistake intelligence, and progress analytics", () => {
+  it("feeds topic-specific feedback, private stuck items into Retry, preserves everCompleted after forgot, and deduplicates linked reflections", () => {
+    let doc = startSession(makePlannedDoc(), S1, T0 - 2 * DAY_MS);
+
+    // 0: greedy independent Easy -> positive greedy feedback
+    doc = recordAssignmentOutcome(
+      doc,
+      S1,
+      0,
+      { outcome: "solved_independent", feedback: "Easy" },
+      T0 - 2 * DAY_MS + 1000,
+    );
+    // 1: dp editorial Hard + mistake -> negative dp feedback, stays in completedIds
+    doc = recordAssignmentOutcome(
+      doc,
+      S1,
+      1,
+      {
+        outcome: "solved_editorial",
+        feedback: "Hard",
+        mistake: "Incorrect algorithm",
+        reflection: "Missed state compression",
+      },
+      T0 - 2 * DAY_MS + 2000,
+    );
+    // 2: graphs stuck + mistake -> enters stuckItems & Retry mode
+    doc = recordAssignmentOutcome(
+      doc,
+      S1,
+      2,
+      {
+        outcome: "attempted_stuck",
+        feedback: "Hard",
+        mistake: "Missed observation",
+      },
+      T0 - 2 * DAY_MS + 3000,
+    );
+    // Finish with wrap-up: links 1900/B (revision) & 1900/C (retry) via sourceEventId
+    doc = finishSessionWithWrapUp(doc, S1, undefined, T0 - 2 * DAY_MS + 5000);
+    // Add an untouched bookmark -> must NOT pollute attemptedIds or completedIds
+    doc = addBookmark(doc, mkProblem(1999, "X", 1500, ["strings"]), T0 - DAY_MS);
+    // Simulate a later failed recall (`forgot`) on 1900/B -> MUST remain in completedIds!
+    doc = applyReview(doc, "1900/B", "forgot", T0 - 6 * 3600_000);
+
+    const signals = buildPracticeSignals(doc, T0);
+
+    // Editorial solve stays excluded even after a later failed recall
+    expect(signals.exclusions.completedIds).toContain("1900/B");
+    expect(signals.exclusions.completedIds).toContain("1900/A");
+    expect(signals.exclusions.completedIds).not.toContain("1900/C");
+    // Untouched bookmark does not pollute attemptedIds
+    expect(signals.exclusions.attemptedIds).not.toContain("1999/X");
+
+    // Topic-specific feedback separates greedy (+) from dp (-) and graphs (-)
+    expect(signals.feedbackProfile.byTag["greedy"]).toBeGreaterThan(0);
+    expect(signals.feedbackProfile.byTag["dp"]).toBeLessThan(0);
+    expect(signals.feedbackProfile.byTag["graphs"]).toBeLessThan(0);
+    expect(signals.feedbackProfile.byTag["strings"]).toBeUndefined();
+
+    // Linked reflections are NOT double-counted in mistakeCounts!
+    expect(signals.feedbackProfile.mistakeCounts?.["Incorrect algorithm"]).toBe(
+      1,
+    );
+    expect(signals.feedbackProfile.mistakeCounts?.["Missed observation"]).toBe(
+      1,
+    );
+
+    // Private stuck item populates stuckItems AND is surfaced by recommendV2 in Retry mode
+    expect(signals.feedbackProfile.stuckItems).toEqual([
+      { id: "1900/C", at: T0 - 2 * DAY_MS + 3000 },
+    ]);
+
+    const retryRec = recommendV2(
+      [],
+      [
+        {
+          contestId: 1900,
+          index: "C",
+          name: "Problem 1900C",
+          rating: 1500,
+          tags: ["graphs"],
+        },
+        {
+          contestId: 1900,
+          index: "B",
+          name: "Problem 1900B",
+          rating: 1400,
+          tags: ["dp"],
+        },
+      ],
+      1400,
+      "Retry",
+      T0 / 1000,
+      {
+        options: {
+          mode: "Retry",
+          min: 800,
+          max: 2400,
+          target: 1400,
+          count: 3,
+          minutes: 60,
+          topic: "",
+          fresh: false,
+        },
+        feedback: signals.legacyFeedback,
+        feedbackProfile: signals.feedbackProfile,
+        exclusions: signals.exclusions,
+      },
+    );
+    expect(retryRec.items.map((x) => `${x.p.contestId}/${x.p.index}`)).toEqual([
+      "1900/C",
+    ]);
+  });
+
+  it("computes Mistake Intelligence with insufficient-evidence gating, 30d vs prior-30d deltas, fractional tags, and no due-date fabrication", () => {
+    // 1. Fewer than 3 events -> insufficientEvidence = false
+    const sparse: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {
+        // Legacy undated note with due in recent window MUST NOT be dated by `due`!
+        "1800/A": {
+          p: mkProblem(1800, "A", 1300, ["dp"]),
+          note: "Legacy without timestamp",
+          mistake: "Edge case",
+          assisted: false,
+          stage: 0,
+          due: T0 - DAY_MS,
+        },
+      },
+      sessions: [],
+    };
+    const sparseIntel = computeMistakeIntelligence(sparse, T0);
+    expect(sparseIntel.sufficientEvidence).toBe(false);
+    expect(sparseIntel.totalClassifiedRecent).toBe(0);
+    expect(sparseIntel.undatedLegacyCount).toBe(1);
+    expect(sparseIntel.topDrill).toBeNull();
+
+    // 2. Rich workspace with recent 30d, prior 30d, linked note deduplication, and multi-tag split
+    const rich: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {
+        // Linked to evt-linked -> MUST NOT be double counted!
+        "1900/A": {
+          p: mkProblem(1900, "A", 1400, ["dp", "trees"]),
+          note: "Linked note",
+          mistake: "Incorrect algorithm",
+          assisted: true,
+          stage: 1,
+          due: T0 + DAY_MS,
+          kind: "revision",
+          state: "active",
+          mistakeAt: T0 - 5 * DAY_MS,
+          sourceEventId: "evt-linked",
+        },
+        // Unlinked note with explicit mistakeAt in prior 30d window
+        "1905/B": {
+          p: mkProblem(1905, "B", 1500, ["dp"]),
+          note: "Standalone prior mistake",
+          mistake: "Incorrect algorithm",
+          assisted: false,
+          stage: 1,
+          due: T0 + 10 * DAY_MS,
+          kind: "revision",
+          state: "active",
+          mistakeAt: T0 - 40 * DAY_MS,
+        },
+      },
+      sessions: [
+        {
+          id: S1,
+          state: "Completed",
+          created: T0 - 10 * DAY_MS,
+          started: T0 - 10 * DAY_MS,
+          ended: T0 - 10 * DAY_MS + 3600_000,
+          settings: baseSettings,
+          items: [
+            {
+              p: mkProblem(1900, "A", 1400, ["dp", "trees"]),
+              role: "Core",
+              eventId: "evt-linked",
+              outcome: "solved_editorial",
+              done: T0 - 5 * DAY_MS,
+              recordedAt: T0 - 5 * DAY_MS,
+              mistake: "Incorrect algorithm",
+            },
+            {
+              p: mkProblem(1900, "B", 1400, ["dp"]),
+              role: "Core",
+              eventId: "evt-2",
+              outcome: "attempted_stuck",
+              recordedAt: T0 - 4 * DAY_MS,
+              mistake: "Incorrect algorithm",
+            },
+            {
+              p: mkProblem(1900, "C", 1300, ["greedy"]),
+              role: "Warmup",
+              eventId: "evt-3",
+              outcome: "solved_hint",
+              done: T0 - 3 * DAY_MS,
+              recordedAt: T0 - 3 * DAY_MS,
+              mistake: "Time management",
+            },
+          ],
+        },
+      ],
+    };
+
+    const intel = computeMistakeIntelligence(rich, T0);
+    expect(intel.sufficientEvidence).toBe(true);
+    expect(intel.totalClassifiedRecent).toBe(3);
+    expect(intel.totalClassifiedPrior).toBe(1);
+
+    const algo = intel.byCategory.find(
+      (c) => c.category === "Incorrect algorithm",
+    )!;
+    // Linked note was NOT double-counted: 2 in recent (evt-linked + evt-2), 1 in prior (1905/B)
+    expect(algo.recentCount).toBe(2);
+    expect(algo.priorCount).toBe(1);
+    expect(algo.delta).toBe(1);
+
+    // Fractional tag mass for dp + Incorrect algorithm: 0.5 (1900/A) + 1.0 (1900/B) + 1.0 (1905/B) = 2.5
+    const dpPair = intel.byTopic.find(
+      (p) => p.topic === "dp" && p.category === "Incorrect algorithm",
+    )!;
+    expect(dpPair.weightedCount).toBe(2.5);
+    expect(dpPair.drillPath).toBe("/training/practice?mode=Weak+topics&topic=dp");
+    expect(intel.topDrill?.topic).toBe("dp");
+  });
+
+  it("computes Training Progress honestly by excluding legacy unknown-assistance records from independentRate", () => {
+    const doc: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {
+        "1900/B": {
+          p: mkProblem(1900, "B", 1400, ["dp"]),
+          note: "",
+          mistake: "Unclassified",
+          assisted: false,
+          stage: 4,
+          due: T0 + 40 * DAY_MS,
+          kind: "revision",
+          state: "mastered",
+          retiredAt: T0 - DAY_MS,
+          reviews: [
+            { id: "r1", at: T0 - 1 * DAY_MS, ok: true, grade: "good" },
+            { id: "r2", at: T0 - 5 * DAY_MS, ok: true, grade: "hard", assisted: true },
+            { id: "r3", at: T0 - 10 * DAY_MS, ok: false, grade: "forgot" },
+          ],
+        },
+      },
+      sessions: [
+        {
+          id: S1,
+          state: "Completed",
+          created: T0 - 2 * DAY_MS,
+          settings: baseSettings,
+          items: [
+            // Legacy unknown-assistance solve -> MUST NOT count as independent!
+            {
+              p: mkProblem(1800, "A", 1200),
+              role: "Warmup",
+              done: T0 - 2 * DAY_MS,
+              method: "Manual",
+            },
+            {
+              p: mkProblem(1900, "A", 1300),
+              role: "Warmup",
+              outcome: "solved_independent",
+              done: T0 - 2 * DAY_MS,
+              recordedAt: T0 - 2 * DAY_MS,
+            },
+            {
+              p: mkProblem(1900, "B", 1400),
+              role: "Core",
+              outcome: "solved_independent",
+              done: T0 - 2 * DAY_MS,
+              recordedAt: T0 - 2 * DAY_MS,
+            },
+            {
+              p: mkProblem(1900, "C", 1500),
+              role: "Core",
+              outcome: "solved_editorial",
+              done: T0 - 2 * DAY_MS,
+              recordedAt: T0 - 2 * DAY_MS,
+            },
+          ],
+        },
+      ],
+    };
+
+    const progress = computeTrainingProgress(doc, T0, "UTC");
+    expect(progress.outcomes.unknownLegacy).toBe(1);
+    expect(progress.outcomes.knownCompleted).toBe(3);
+    // 2 independent / 3 knownCompleted = 0.6667 (legacy Manual excluded!)
+    expect(progress.outcomes.independentRate).toBeCloseTo(2 / 3, 5);
+    expect(progress.revision.reviews30d).toBe(3);
+    expect(progress.revision.independentRecall30d).toBe(1);
+    expect(progress.revision.assistedRecall30d).toBe(1);
+    expect(progress.revision.forgot30d).toBe(1);
+    expect(progress.revision.recallRate30d).toBeCloseTo(1 / 3, 5);
+    expect(progress.revision.mastered).toBe(1);
+  });
+
+  it("benchmarks max-scale V2 workspace (150 sessions x 12 items + 500 notes x 50 reviews) well within Render Free bounds", () => {
+    const sessions: WorkspaceV2["sessions"] = [];
+    const notes: WorkspaceV2["notes"] = {};
+
+    for (let s = 0; s < 150; s++) {
+      const items: WorkspaceV2["sessions"][number]["items"] = [];
+      for (let i = 0; i < 12; i++) {
+        const cid = 1000 + s;
+        const idx = String.fromCharCode(65 + i);
+        items.push({
+          p: mkProblem(cid, idx, 1000 + i * 100, ["dp", "greedy"]),
+          role: "Core",
+          eventId: `e-${s}-${i}`,
+          outcome:
+            i % 5 === 0
+              ? "attempted_stuck"
+              : i % 3 === 0
+                ? "solved_editorial"
+                : "solved_independent",
+          ...(i % 5 !== 0 ? { done: T0 - s * DAY_MS } : {}),
+          recordedAt: T0 - s * DAY_MS,
+          feedback: i % 2 === 0 ? "Right" : "Hard",
+          mistake: i % 4 === 0 ? "Edge case" : "Unclassified",
+        });
+      }
+      sessions.push({
+        id: randomUUID(),
+        state: "Completed",
+        created: T0 - s * DAY_MS,
+        started: T0 - s * DAY_MS,
+        ended: T0 - s * DAY_MS + 3600_000,
+        settings: baseSettings,
+        items,
+      });
+    }
+
+    for (let n = 0; n < 500; n++) {
+      const cid = 2000 + n;
+      const reviews = Array.from({ length: 50 }, (_, r) => ({
+        id: `r-${n}-${r}`,
+        at: T0 - (r + 1) * DAY_MS,
+        ok: r % 4 !== 0,
+        grade: (r % 4 === 0 ? "forgot" : "good") as "forgot" | "good",
+      }));
+      notes[`${cid}/A`] = {
+        p: mkProblem(cid, "A", 1400, ["graphs", "dp"]),
+        note: "Compact reflection",
+        mistake: n % 3 === 0 ? "Missed observation" : "Unclassified",
+        assisted: n % 2 === 0,
+        stage: 2,
+        due: T0 + (n - 250) * DAY_MS,
+        kind: n % 10 === 0 ? "bookmark" : n % 7 === 0 ? "retry" : "revision",
+        state: n % 20 === 0 ? "mastered" : "active",
+        ease: 2.0,
+        intervalDays: 5,
+        lapses: 1,
+        everCompleted: n % 7 !== 0 && n % 10 !== 0,
+        createdAt: T0 - 60 * DAY_MS,
+        mistakeAt: T0 - (n % 45) * DAY_MS,
+        reviews,
+      };
+    }
+
+    const hugeDoc: WorkspaceV2 = { schemaVersion: 2, notes, sessions };
+
+    const tStart = performance.now();
+    const parsed = workspace.parse(hugeDoc);
+    const tParse = performance.now() - tStart;
+
+    const tSig0 = performance.now();
+    const signals = buildPracticeSignals(parsed, T0);
+    const tSignals = performance.now() - tSig0;
+
+    const tLearn0 = performance.now();
+    const queue = partitionRevisionQueue(parsed, T0);
+    const mistakes = computeMistakeIntelligence(parsed, T0);
+    const progress = computeTrainingProgress(parsed, T0, "UTC");
+    const tLearning = performance.now() - tLearn0;
+
+    expect(signals.exclusions.completedIds.length).toBeGreaterThan(1000);
+    expect(queue.counts.total).toBe(500);
+    expect(mistakes.sufficientEvidence).toBe(true);
+    expect(progress.sessions.completed).toBe(150);
+
+    // Keep total compute well within Render Free single-thread budget
+    expect(tParse).toBeLessThan(1500);
+    expect(tSignals).toBeLessThan(250);
+    expect(tLearning).toBeLessThan(250);
   });
 });

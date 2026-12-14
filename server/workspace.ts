@@ -466,16 +466,20 @@ export function assertExclusionBudget(exclusions: PracticeExclusions): void {
 }
 
 /**
- * Pure Milestone 3 adapter that derives complete fail-closed exclusions and
- * bounded recommendation feedback signals from the existing V1 Workspace schema.
+ * Pure closed-loop practice signal builder for Recommendation Engine V2.
  *
- * Integration boundary (deferred to Milestone 5):
- * - Legacy Manual / Public AC completions preserve unknown assistance status
- *   (only explicit "Editorial" is treated as assisted; no independence ratio
- *   is inferred from legacy Manual/Public AC items).
- * - Legacy notes without review timestamps are never dated by `due`.
- * - Explicit `attempted_stuck` outcomes do not exist in V1 documents yet, so
- *   `stuckItems` defaults cleanly to `[]` until Milestone 5 persists them.
+ * Handles both V1 and V2 workspaces without mutating documents:
+ * - Consumes all 5 V2 outcomes (`solved_independent`, `solved_hint`,
+ *   `solved_editorial`, `attempted_stuck`, `skipped`) while preserving legacy
+ *   Manual/Public AC items as unknown assistance.
+ * - Populates `stuckItems` from unresolved `attempted_stuck` outcomes and
+ *   active `retry` reminders so Retry mode surfaces private stuck problems.
+ * - Preserves `everCompleted` completion exclusions even after a later failed
+ *   recall (`forgot`), while keeping untouched bookmarks out of `attemptedIds`.
+ * - Deduplicates linked session reflections via `sourceEventId` so the same
+ *   mistake is never double-counted across session + journal.
+ * - Never dates legacy notes by `due`; only real event timestamps count.
+ * - Enforces fail-closed `assertExclusionBudget()` with zero silent truncation.
  */
 export function buildPracticeSignals(
   doc: Workspace,
@@ -488,6 +492,8 @@ export function buildPracticeSignals(
   const completed = new Set<string>();
   const open = new Set<string>();
   const attempted = new Set<string>();
+  const stuckCandidates = new Map<string, number>();
+  const seenSessionEventIds = new Set<string>();
   const exposureById = new Map<
     string,
     { id: string; ageDays: number; open: boolean; stuck: boolean; at: number }
@@ -500,43 +506,79 @@ export function buildPracticeSignals(
     tags: string[];
   };
   const sessionSignals: SignalEvent[] = [];
+  const mistakeCounts: Record<string, number> = {};
+  const thirtyDaysMs = 30 * 86_400_000;
 
   for (const s of doc.sessions) {
     const isOpen = s.state === "Planned" || s.state === "Active";
     const sessionTime = s.ended ?? s.started ?? s.created;
-    for (const item of s.items) {
+    for (const rawItem of s.items) {
+      const item = rawItem as WorkspaceAssignment;
       const pid = item.p.contestId + "/" + item.p.index;
-      if (item.done) {
+      const cls = classifyAssignment(item);
+      const itemCompleted = isAssignmentCompleted(item);
+
+      if (item.eventId) seenSessionEventIds.add(item.eventId);
+
+      if (itemCompleted) {
         completed.add(pid);
         attempted.add(pid);
-      } else if (isOpen) {
+      } else if (isOpen && cls !== "skipped") {
         open.add(pid);
       }
-      if (s.state !== "Planned" || item.done || item.feedback) {
+
+      if (
+        cls === "stuck" ||
+        itemCompleted ||
+        (s.state !== "Planned" && cls !== "skipped") ||
+        item.feedback
+      ) {
         attempted.add(pid);
       }
 
-      const itemTime = item.done ?? sessionTime;
+      const itemTime = item.recordedAt ?? item.done ?? sessionTime;
+      if (cls === "stuck") {
+        const prev = stuckCandidates.get(pid) ?? 0;
+        if (itemTime >= prev) stuckCandidates.set(pid, itemTime);
+      }
+
       const ageDays = Math.floor(Math.max(0, (nowMs - itemTime) / 86_400_000));
       const existingExp = exposureById.get(pid);
       if (!existingExp || itemTime > existingExp.at) {
         exposureById.set(pid, {
           id: pid,
           ageDays,
-          open: isOpen && !item.done,
-          stuck: false,
+          open: isOpen && !itemCompleted && cls !== "skipped",
+          stuck: cls === "stuck",
           at: itemTime,
         });
-      } else if (isOpen && !item.done) {
-        existingExp.open = true;
+      } else {
+        if (isOpen && !itemCompleted && cls !== "skipped") {
+          existingExp.open = true;
+        }
+        if (cls === "stuck" && itemTime === existingExp.at) {
+          existingExp.stuck = true;
+        }
       }
 
-      // Preserve explicit Editorial / Hard / Right / Easy perception signals.
+      // Bounded outcome + perception signal (preserving V1 compatibility)
       let signal: number | null = null;
-      if (item.method === "Editorial") signal = -0.85;
-      else if (item.feedback === "Hard") signal = -0.6;
-      else if (item.feedback === "Easy") signal = 0.85;
-      else if (item.feedback === "Right") signal = 0;
+      if (cls === "stuck") {
+        signal = -1.0;
+      } else if (cls === "editorial") {
+        signal = -0.85;
+      } else if (cls === "hint") {
+        signal = item.feedback === "Hard" ? -0.65 : -0.45;
+      } else if (cls === "independent") {
+        if (item.feedback === "Easy") signal = 0.85;
+        else if (item.feedback === "Hard") signal = -0.35;
+        else if (item.feedback === "Right") signal = 0.25;
+        else signal = 0.15;
+      } else if (cls === "unknown_completed" || cls === "pending") {
+        if (item.feedback === "Hard") signal = -0.6;
+        else if (item.feedback === "Easy") signal = 0.85;
+        else if (item.feedback === "Right") signal = 0;
+      }
 
       if (signal !== null) {
         sessionSignals.push({
@@ -546,42 +588,87 @@ export function buildPracticeSignals(
           tags: item.p.tags,
         });
       }
+
+      // Count classified session mistakes once using real event timestamp
+      if (
+        item.mistake &&
+        item.mistake !== "Unclassified" &&
+        item.mistake !== "Other" &&
+        nowMs - itemTime >= 0 &&
+        nowMs - itemTime <= thirtyDaysMs
+      ) {
+        mistakeCounts[item.mistake] = (mistakeCounts[item.mistake] ?? 0) + 1;
+      }
     }
   }
 
   const reviewSignals: SignalEvent[] = [];
-  const mistakeCounts: Record<string, number> = {};
-  const thirtyDaysMs = 30 * 86_400_000;
 
-  for (const [pid, n] of Object.entries(doc.notes)) {
-    const reviews = n.reviews ?? [];
-    if (n.stage > 0 || reviews.some((r) => r.ok)) {
+  for (const [pid, rawNote] of Object.entries(doc.notes)) {
+    const n = rawNote as WorkspaceNote;
+    const norm = normalizeNote(n);
+    const reviews = (n.reviews ?? []) as WorkspaceReview[];
+
+    // Historical completion (`everCompleted`) stays excluded even after a later failed recall
+    if (norm.everCompleted) {
       completed.add(pid);
       attempted.add(pid);
-    } else if (n.assisted || reviews.length > 0 || n.note.trim().length > 0) {
+    } else if (
+      norm.kind === "retry" ||
+      n.assisted ||
+      reviews.length > 0 ||
+      (norm.kind !== "bookmark" && n.note.trim().length > 0)
+    ) {
       attempted.add(pid);
     }
 
+    const linkedToSurvivingSession =
+      Boolean(n.sourceEventId) && seenSessionEventIds.has(n.sourceEventId!);
+
+    if (
+      !linkedToSurvivingSession &&
+      norm.kind === "retry" &&
+      norm.state === "active"
+    ) {
+      const retryAt = n.mistakeAt ?? n.createdAt ?? 0;
+      if (retryAt > 0) {
+        const prev = stuckCandidates.get(pid) ?? 0;
+        if (retryAt >= prev) stuckCandidates.set(pid, retryAt);
+      }
+    }
+
     for (const r of reviews) {
+      let score: number;
+      if (r.grade === "forgot") score = -1.0;
+      else if (r.grade === "hard") score = -0.4;
+      else if (r.grade === "good") score = 0.35;
+      else if (r.grade === "easy") score = 0.75;
+      else score = r.ok ? (r.assisted ? -0.4 : 0.35) : -1.0;
+
       reviewSignals.push({
         problemKey: pid,
         at: r.at,
-        score: r.ok ? 0.35 : -1.0,
+        score,
         tags: n.p.tags,
       });
     }
 
-    // Reviewed §5: never date legacy notes by `due`; only count mistakes with an
-    // observed review timestamp inside the 30-day window.
-    const latestReviewAt = reviews.reduce((max, r) => Math.max(max, r.at), 0);
-    if (
-      latestReviewAt > 0 &&
-      nowMs - latestReviewAt <= thirtyDaysMs &&
-      n.mistake &&
-      n.mistake !== "Unclassified" &&
-      n.mistake !== "Other"
-    ) {
-      mistakeCounts[n.mistake] = (mistakeCounts[n.mistake] ?? 0) + 1;
+    // Deduplicate linked reflections: if this note came from a surviving session
+    // event already counted above, do not double-count the same mistake.
+    if (!linkedToSurvivingSession) {
+      // Never date legacy notes by `due`; only use explicit `mistakeAt` or review timestamp.
+      const latestReviewAt = reviews.reduce((max, r) => Math.max(max, r.at), 0);
+      const observedAt = n.mistakeAt ?? latestReviewAt;
+      if (
+        observedAt > 0 &&
+        nowMs - observedAt >= 0 &&
+        nowMs - observedAt <= thirtyDaysMs &&
+        n.mistake &&
+        n.mistake !== "Unclassified" &&
+        n.mistake !== "Other"
+      ) {
+        mistakeCounts[n.mistake] = (mistakeCounts[n.mistake] ?? 0) + 1;
+      }
     }
   }
 
@@ -592,7 +679,14 @@ export function buildPracticeSignals(
   };
   assertExclusionBudget(exclusions);
 
-  // Filter then apply §7 recency decay (21d half-life) and cap per-problem weight at 1.5
+  // Filter out any stuck candidate that was subsequently completed
+  const stuckItems = [...stuckCandidates.entries()]
+    .filter(([pid]) => !completed.has(pid))
+    .map(([pid, at]) => ({ id: pid, at }))
+    .sort((a, b) => b.at - a.at || a.id.localeCompare(b.id))
+    .slice(0, MAX_STUCK_ITEMS);
+
+  // Apply §7 recency decay (21d half-life) and cap per-problem weight at 1.5
   sessionSignals.sort((a, b) => b.at - a.at);
   reviewSignals.sort((a, b) => b.at - a.at);
   const chosenEvents = [
@@ -663,7 +757,7 @@ export function buildPracticeSignals(
       byTag,
       byTagSupport,
       mistakeCounts: trimmedMistakes,
-      stuckItems: [],
+      stuckItems,
       recentExposure,
     },
     legacyFeedback: computeFeedback(doc),

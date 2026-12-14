@@ -149,3 +149,11 @@ local copy and merges missing IDs into the signed-in workspace. Existing cloud
 settings and notes win conflicts. Over-cap merges return 422 with counts.
 
 server/workspace.ts checks nested records. A row lock on accounts serializes writes and enforces per-account quotas even when a workspace does not exist yet. A stale version returns HTTP 409. Reload before retrying. One JSONB document makes consistent exports and atomic updates simple, with per-document limits (`150` sessions, `500` notes, `500` reviews per note, `4,000` characters per note, `1,000,000` bytes) and per-account limits (`25` handles, `5,000,000` aggregate bytes, streamed `6,000,000`-byte export cap). See [hosting and recovery](SECURITY.md).
+
+### Dual-version workspaces & learning engine (M5)
+
+`server/workspace.ts` validates strict `workspaceV1` (legacy documents without `schemaVersion`) and `workspaceV2` (`schemaVersion: 2`, adding bounded per-item outcomes, stable `eventId`s, reflections, note `kind` (`revision` | `retry` | `bookmark` | `legacy`), SM-2 fields (`ease`, `intervalDays`, `lapses`, `everCompleted`, `state`), and `sourceEventId` links) via a strict union without mutating stored rows on read.
+
+- `workspaces.version` remains the monotone optimistic concurrency counter (`409` on mismatch), separate from `document.schemaVersion` (`1` or `2`) and `accounts.training_version`.
+- `GET /api/auth/session` and `GET`/`PUT /api/private/workspace/:h` report `schemaVersion` and `writerVersion`. Setting `WORKSPACE_V2_WRITES=0` enables Stage 1 (dual-reader-only: V1 & V2 reads succeed, V1 writes succeed, V1→V2 upgrades return `409`). Once Stage 2 enables V2 writes, stale V1 writers attempting to overwrite a V2 document are fenced with `409` so V2 fields cannot be stripped. Mixed-version guest imports (`mergeGuest`) preserve cloud-wins rules and reject quota overflow atomically (`422`).
+- `server/learning.ts` implements pure, deterministic session lifecycle guards (single active session), per-item Public AC confirmation/dismissal, selective session wrap-up, 4-grade CP-calibrated SM-2 scheduling, Mistake Intelligence (30d vs prior 30d with `sourceEventId` deduplication), and honest Training Progress summaries.
