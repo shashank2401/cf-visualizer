@@ -21,48 +21,40 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
 
 ## Evidence and release status
 
-- **Verified during Iteration 3 independent audit, 2026-12-14.** Established full local environment on
-  `v2-development` (Node `24.24.0`, pnpm `11.25.0`, PostgreSQL 16 via Docker Compose, Playwright Chromium
-  `v1259`). Freshly re-ran frozen install, repeat idempotent migrations, `pnpm lint`, `pnpm typecheck`,
-  `pnpm test` (`18/18` passed), `pnpm build`, `pnpm e2e` (`5/5` passed), `pnpm audit` (0 vulnerabilities),
-  and live `shashank2401` sync (`2,209` submissions, `1,054` OKs, `1,012` solves, `11,585` catalog problems)
-  with browser preview verification.
-- **CI setup fix committed locally (not pushed).** Runs `49179719244`, `49182905125`, and `49184112577`
-  all failed in `actions/setup-node@v5` because `package-manager-cache` defaults to `true` before pnpm
-  was installed. Local commit `ab6fe73` reorders `pnpm/action-setup@v5` before `actions/setup-node@v5` in
-  [ci.yml](../.github/workflows/ci.yml) (YAML/Prettier validated locally; remote GitHub Actions execution
-  remains unverified until pushed with approval).
-- **Independent audit findings ([INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md)).** Audited auth/OIDC,
-  cross-account isolation, API security, DB/sync reliability, analytics correctness, recommendation
-  heuristics, and local performance using targeted adversarial scripts (run in external scratch directory;
-  no test files added to repo, no application source code modified). Found **18 confirmed defects**
-  (`0 Critical`, `4 High`, `9 Medium`, `5 Low`). Verdict: **NOT READY for public launch** until the
-  4 High blockers and operational gates below are resolved.
-- **Confirmed High launch blockers:**
-  1. `AUD-01`: Missing `trustProxy` configuration collapses all Fastify IP rate limits behind a reverse proxy.
-  2. `AUD-02`: No per-account workspace handle cap (`PUT /api/private/workspace/:h` accepts 1 MB on arbitrary
-     handles at `180/min`) and unstreamed `json_agg` in `GET /api/private/export` risks OOM.
-  3. `AUD-03`: 18 of 421 Node `Intl` timezones in `src/calendar.ts` (including `Asia/Calcutta`, `Europe/Kiev`)
-     crash PostgreSQL 16 `AT TIME ZONE` queries with HTTP `500`.
-  4. `AUD-04`: Unbounded upstream `Retry-After` header can freeze the single sync worker and shutdown for hours.
-- **Still untested / external operational gates:** Remote CI run after `ab6fe73`, real Google OAuth round-trip,
-  production TLS/proxy hosting, `pg_dump`/`pg_restore` drill, extreme live profiles, and multi-user load test.
+- **Verified during Iteration 3 remediation, 2026-12-14.** All 18 confirmed findings from
+  [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) were addressed across four focused local commits on
+  `v2-development` (`3e99c8d`, `2616ac1`, `9fb8d4b`, `21bea4d`; see [REMEDIATION.md](REMEDIATION.md)):
+  **16 fixed**, **2 partially fixed with explicit low-priority deferrals** (`AUD-16` bare-GET export link
+  compatibility, `AUD-18` keyset cursor pagination). All 4 High code-level launch blockers (`AUD-01`–`AUD-04`)
+  are resolved with permanent regression tests.
+- **Fresh local validation (all PASS):** `pnpm install --frozen-lockfile`, repeat `pnpm migrate`
+  (6 transactional migrations `schema.sql` through `006-hardening.sql`), `pnpm lint`, `pnpm typecheck`,
+  `pnpm test` (**38/38** passed across 6 files), `pnpm build` (`1.81 s`), `pnpm e2e` (**5/5** passed in
+  `17.7 s`), and `pnpm audit` (`No known vulnerabilities found`). Verified `shashank2401` parity
+  (`2,209` submissions, `1,054` OKs, `1,012` solves, UTC `24/19/19`, UTC+3 `32/28/28`, IST `41/41/41`,
+  `Asia/Calcutta` filtered query `HTTP 200`) and local latency gains (warm `/overview` `68.3 ms → 3.5 ms`,
+  warm `/compare` `132.1 ms → 19.9 ms`, warm `/practice` `172.6 ms → 99.3 ms`, 20-peer cohort `9.8 ms`).
+- **CI setup fix committed locally (`ab6fe73`, unpushed).** Reordered `pnpm/action-setup@v5` before
+  `actions/setup-node@v5` in [ci.yml](../.github/workflows/ci.yml) (YAML/Prettier validated locally).
+  **Remote GitHub Actions execution has not run yet** because `v2-development` has not been pushed.
+- **Remaining operational launch gates (unverified locally):** Remote CI pass after push, real Google
+  OAuth round-trip behind HTTPS, production single-replica Node 24 + PostgreSQL 16 hosting with verified
+  `TRUST_PROXY` topology, removal/replacement of incompatible `vercel.json`, and a tested
+  `pg_dump`/`pg_restore` drill. Do not claim full production readiness until these gates pass.
 
 ## Priorities in order
 
-1. Get approval to push `v2-development` (including `ab6fe73`) and confirm remote GitHub Actions passes all steps.
-2. Remediate the 4 High launch blockers (`AUD-01` `trustProxy`, `AUD-02` workspace cap & bounded export,
-   `AUD-03` PostgreSQL-safe canonical timezones, `AUD-04` bounded `Retry-After`) with regression tests.
-3. Remediate Medium reliability, performance, and correctness findings (`AUD-05` catalog retry backoff,
-   `AUD-06` health/shutdown abort signal, `AUD-07` per-IP sync queue limits, `AUD-08` catalog/peer/overview
-   caching, `AUD-09`–`AUD-13` recommendation/analytics/merge defects).
-4. Remediate Low hardening and edge-case items (`AUD-14`–`AUD-18`) and remove/replace incompatible `vercel.json`.
-5. Prepare single-replica Node 24 + PostgreSQL 16 staging host behind HTTPS, run real Google OAuth full
-   lifecycle test (two accounts, same handle), and execute the `pg_dump`/`pg_restore` drill.
-6. Run final CI, browser, security, and restore validation. Deploy only with explicit approval.
+1. Review local commits on `v2-development`, approve push, and verify remote GitHub Actions passes all steps.
+2. Provision a single-replica Node 24 + managed PostgreSQL 16 staging environment behind TLS, configure
+   `TRUST_PROXY` to match the reverse proxy, verify real client IP isolation, and retire/replace `vercel.json`.
+3. Configure a dedicated Google Cloud Web OAuth client and test the full real sign-in lifecycle (two
+   accounts on the same handle, `__Host-` HTTPS cookies, guest import, export, revocation, and deletion).
+4. Execute the `pg_dump`/`pg_restore` backup drill in [SECURITY.md](SECURITY.md) with least-privilege DB roles
+   and run bounded multi-user concurrency/load checks against staging.
+5. Deploy to production only after explicit approval and passing all gates above.
 
-**Deferred until after remediation & launch gate** · UI polish and additional features, including richer weekly
-reports, recurring contest bottleneck analysis, expanded benchmarks and recommendation calibration.
+**Deferred until after launch gate** · UI polish, keyset cursor pagination for deep history browsing,
+CSRF-protected `POST`/Blob export, and richer weekly/contest coaching features.
 
 ## What exists and where to look
 
