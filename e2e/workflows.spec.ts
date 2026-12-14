@@ -26,10 +26,22 @@ async function enterPractice(page: Page) {
   await page.getByRole("link", { name: "Practice", exact: true }).click();
 }
 test.beforeEach(async ({ page }) => {
-  // Routing disables Chromium's HTTP cache. Reuse the built assets locally so
-  // repeated fixture navigations do not exhaust the shared loopback quota.
+  // Routing disables Chromium's HTTP cache. Reuse built assets and the SPA
+  // shell locally so repeated fixture navigations cannot exhaust the shared
+  // loopback rate limit (180 req/min) alongside e2e/account.spec.ts.
   await page.route(/\/assets\/[\w.-]+\.(?:js|css|woff2)$/, (route) =>
     route.fulfill({ path: "dist" + new URL(route.request().url()).pathname }),
+  );
+  await page.route(/\/(?:favicon|vite)\.svg$/, (route) =>
+    route.fulfill({ path: "dist" + new URL(route.request().url()).pathname }),
+  );
+  await page.route(
+    (url) =>
+      url.origin === "http://127.0.0.1:3187" &&
+      !url.pathname.startsWith("/api/") &&
+      !url.pathname.startsWith("/assets/") &&
+      !url.pathname.endsWith(".svg"),
+    (route) => route.fulfill({ path: "dist/index.html" }),
   );
   await page.route("**/api/**", (route) => {
     const [, , h, action] = new URL(route.request().url()).pathname.split("/");
