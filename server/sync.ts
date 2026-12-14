@@ -15,6 +15,12 @@ import {
   type Problem,
 } from "./cf.ts";
 
+export const MAX_QUEUED_GLOBAL = 24;
+export const MAX_QUEUED_PER_CLIENT = 3;
+export function nextCatalogDelay(failures: number): number {
+  if (failures <= 0) return 3_600_000;
+  return Math.min(15 * 60_000, 30_000 * 2 ** (failures - 1));
+}
 export async function getCooldownUntil(): Promise<number> {
   const [row] =
     await sql`select extract(epoch from cooldown_until)::float8 ms from upstream_state where singleton and cooldown_until>now()`;
@@ -25,7 +31,14 @@ export async function setCooldownUntil(untilMs: number) {
   await sql`insert into upstream_state(singleton,cooldown_until,updated) values(true,${until},now())
     on conflict(singleton) do update set cooldown_until=greatest(upstream_state.cooldown_until,excluded.cooldown_until),updated=now()`;
 }
-export async function enqueue(h: string, force = false) {
+export type EnqueueOutcome =
+  | { ok: true }
+  | { ok: false; reason: "queue_full" | "client_limit" };
+export async function enqueueResult(
+  h: string,
+  force = false,
+  requester?: string,
+): Promise<EnqueueOutcome> {
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(74361)`;
     const [row] =
@@ -36,13 +49,27 @@ export async function enqueue(h: string, force = false) {
         row.recent ||
         (!force && row.fresh))
     )
-      return true;
+      return { ok: true as const };
     const [q] =
       await tx`select count(*)::int n from profiles where state='queued'`;
-    if (q.n >= 24) return false;
-    await tx`insert into profiles(handle,state) values(${h},'queued') on conflict(handle) do update set state='queued',requested=now(),error=null`;
-    return true;
+    if (q.n >= MAX_QUEUED_GLOBAL)
+      return { ok: false as const, reason: "queue_full" as const };
+    if (requester) {
+      const [mine] =
+        await tx`select count(*)::int n from profiles where state in ('queued','syncing') and queued_by=${requester}`;
+      if (mine.n >= MAX_QUEUED_PER_CLIENT)
+        return { ok: false as const, reason: "client_limit" as const };
+    }
+    await tx`insert into profiles(handle,state,queued_by) values(${h},'queued',${requester ?? null}) on conflict(handle) do update set state='queued',requested=now(),error=null,queued_by=${requester ?? null}`;
+    return { ok: true as const };
   });
+}
+export async function enqueue(
+  h: string,
+  force = false,
+  requester?: string,
+): Promise<boolean> {
+  return (await enqueueResult(h, force, requester)).ok;
 }
 function problems(list: Problem[]) {
   return [
@@ -77,6 +104,29 @@ export async function persist(
     }
     await tx`update profiles set progress=case when updated is null then (select count(*) from submissions where handle=${h}) else progress end,cursor_page=${next} where handle=${h}`;
   });
+}
+export async function computePeerStats(
+  h: string,
+  tx: typeof sql = sql,
+): Promise<{ solved: number; tags: Record<string, number> }> {
+  const [row] = await tx`
+    with solved as (
+      select distinct on (problem) data->'problem'->'tags' tags
+      from submissions
+      where handle=${h} and data->>'verdict'='OK'
+      order by problem, sent asc, id asc
+    ),
+    tag_counts as (
+      select tag, count(*)::int n
+      from solved, jsonb_array_elements_text(coalesce(tags, '[]'::jsonb)) tag
+      group by tag
+    )
+    select (select count(*)::int from solved) solved,
+           coalesce((select jsonb_object_agg(tag, n) from tag_counts), '{}'::jsonb) tags`;
+  return {
+    solved: Number(row?.solved ?? 0),
+    tags: (row?.tags as Record<string, number>) ?? {},
+  };
 }
 export async function runJob(
   fetchCF: CFRequest = request,
@@ -147,7 +197,11 @@ export async function runJob(
             "data",
           )}`;
         }
-        await tx`update profiles set info=${tx.json(info)},progress=(select count(*) from submissions where handle=${h}),state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
+        const peerStats = await computePeerStats(
+          h,
+          tx as unknown as typeof sql,
+        );
+        await tx`update profiles set info=${tx.json(info)},peer_stats=${tx.json(peerStats)},queued_by=null,progress=(select count(*) from submissions where handle=${h}),state='complete',updated=now(),cursor_page=1,reconciled=case when ${!!anchor} then reconciled else now() end where handle=${h}`;
       });
   } catch (e) {
     if (e instanceof CooldownError) {
@@ -161,7 +215,7 @@ export async function runJob(
     }
     await sql.begin(async (tx) => {
       await tx`delete from refresh_rows where handle=${h}`;
-      await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
+      await tx`update profiles set cursor_page=case when updated is null then cursor_page else 1 end,queued_by=null,state='failed',error=${e instanceof RemoteError ? e.message : "Unable to synchronize this profile."} where handle=${h}`;
     });
   }
   return true;

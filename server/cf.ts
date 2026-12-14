@@ -220,6 +220,8 @@ export async function pages(
 ) {
   let first = previousHead;
   let from = start;
+  let prevIds = new Set<number>();
+  let backsteps = 0;
   for (let page = 0; page < 10; page++) {
     if (signal?.aborted)
       throw signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -227,8 +229,33 @@ export async function pages(
     if (!page && start === 1) first = rows[0]?.id;
     const end = rows.length < size;
     const next = from + size - 50;
+    let hitStop = rows.some((r) => r.id === stopAt);
+    if (
+      page > 0 &&
+      prevIds.size > 0 &&
+      rows.length > 0 &&
+      !rows.some((r) => prevIds.has(r.id))
+    ) {
+      let backFrom = Math.max(1, from - (size - 50));
+      while (backsteps < 3) {
+        if (signal?.aborted)
+          throw signal.reason ?? new DOMException("Aborted", "AbortError");
+        backsteps++;
+        const bridge = await get(backFrom);
+        await save(bridge, next);
+        if (bridge.some((r) => r.id === stopAt)) hitStop = true;
+        if (
+          !bridge.length ||
+          backFrom === 1 ||
+          bridge.some((r) => prevIds.has(r.id))
+        )
+          break;
+        backFrom = Math.max(1, backFrom - (size - 50));
+      }
+    }
     await save(rows, next);
-    if (end || rows.some((r) => r.id === stopAt)) {
+    prevIds = new Set(rows.map((r) => r.id));
+    if (end || hitStop) {
       if (start > 1 || page > 0) {
         if (signal?.aborted)
           throw signal.reason ?? new DOMException("Aborted", "AbortError");

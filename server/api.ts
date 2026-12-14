@@ -1,11 +1,17 @@
 import { settings } from "./workspace.ts";
+import { createHash } from "node:crypto";
+import { BoundedCache } from "./cache.ts";
 export let heartbeat = 0;
 export let cooldownUntil = 0;
-export function beat() {
-  heartbeat = Date.now();
+export let workerEnabled = false;
+export function beat(now = Date.now()) {
+  heartbeat = now;
 }
 export function setCooldown(until: number) {
   cooldownUntil = until;
+}
+export function setWorkerEnabled(enabled: boolean) {
+  workerEnabled = enabled;
 }
 import { auth, google } from "./auth.ts";
 import { normalizeZone } from "../src/calendar.ts";
@@ -25,7 +31,7 @@ import {
   type Problem,
 } from "./cf.ts";
 import { analyze, forensic, modes, recommend } from "./analytics.ts";
-import { enqueue } from "./sync.ts";
+import { enqueueResult } from "./sync.ts";
 const params = z.object({ h: handle });
 const zoneSchema = z
   .string()
@@ -45,6 +51,52 @@ const filters = z
     page: z.coerce.number().int().positive().max(100000).default(1),
   })
   .refine((v) => !v.since || !v.until || v.since <= v.until);
+export type Overview = {
+  status: Status;
+  ratings: Rating[];
+  events: number[];
+  contestStats: ReturnType<typeof contestStats>;
+  stats: ReturnType<typeof analyze>;
+};
+const overviewCache = new BoundedCache<Overview>(80, 25_000_000);
+const peersCache = new BoundedCache<Awaited<ReturnType<typeof peers>>>(
+  80,
+  2_000_000,
+  60_000,
+);
+let catalogSnapshot: {
+  updated: string | null;
+  checkedAt: number;
+  items: Problem[];
+} | null = null;
+export function invalidateCatalogCache() {
+  catalogSnapshot = null;
+}
+export function clearPublicCaches() {
+  overviewCache.clear();
+  peersCache.clear();
+  catalogSnapshot = null;
+}
+async function cachedCatalog(): Promise<Problem[]> {
+  const now = Date.now();
+  if (catalogSnapshot && now - catalogSnapshot.checkedAt < 30_000)
+    return catalogSnapshot.items;
+  const [meta] = await sql`select updated from catalog_sync where singleton`;
+  const stamp = meta?.updated ? new Date(meta.updated).toISOString() : null;
+  if (catalogSnapshot && catalogSnapshot.updated === stamp) {
+    catalogSnapshot.checkedAt = now;
+    return catalogSnapshot.items;
+  }
+  const rows = await sql`select data from problems where catalog`;
+  const items = rows.map((r) => r.data as Problem);
+  catalogSnapshot = { updated: stamp, checkedAt: now, items };
+  return items;
+}
+function clientKey(ip: string) {
+  return (
+    "ip:" + createHash("sha256").update(ip).digest("hex").slice(0, 16)
+  );
+}
 async function status(h: string) {
   const [r] =
     await sql`select state,error,info,progress,updated,updated is null or updated<now()-interval '15 minutes' stale, greatest(0,ceil(extract(epoch from requested+interval '1 minute'-now())))::int cooldown from profiles where handle=${h}`;
@@ -90,8 +142,21 @@ async function history(
  order by sent desc,id desc ${paged ? sql`limit 51 offset ${(f.page - 1) * 50}` : sql``}`;
   return data.map((r) => r.data as Sub);
 }
-async function overview(h: string, f = filters.parse({})) {
+async function overview(h: string, f = filters.parse({})): Promise<Overview> {
   const s = await status(h);
+  const stamp = s.updated ? new Date(s.updated).toISOString() : "";
+  const cacheKey = [
+    h,
+    s.state,
+    stamp,
+    s.progress,
+    f.zone,
+    f.since ?? "",
+    f.until ?? "",
+    f.min,
+  ].join("|");
+  const hit = overviewCache.get(cacheKey);
+  if (hit) return { ...hit, status: s };
   const rows = await history(h);
   const ratings = (
     await sql`select data from ratings where handle=${h} order by changed`
@@ -105,15 +170,19 @@ async function overview(h: string, f = filters.parse({})) {
         .flatMap((r) => (r.problem.contestId ? [r.problem.contestId] : [])),
     ),
   ];
-  return {
+  const result: Overview = {
     status: s,
     ratings,
     events,
     contestStats: contestStats(rows),
     stats: analyze(rows, s.info?.rating, undefined, f),
   };
+  if (s.state !== "missing") {
+    const approxBytes = Buffer.byteLength(JSON.stringify(result));
+    overviewCache.set(cacheKey, result, approxBytes);
+  }
+  return result;
 }
-export type Overview = Awaited<ReturnType<typeof overview>>;
 export async function app(
   serve = false,
   provider = google(),
@@ -164,7 +233,7 @@ export async function app(
     });
   });
   await api.register(async (scoped) => auth(scoped, provider));
-  api.get("/api/health", async () => {
+  api.get("/api/health", async (_, reply) => {
     const [queue] =
       await sql`select count(*)::int depth from profiles where state='queued'`;
     const now = Date.now();
@@ -176,14 +245,23 @@ export async function app(
         : inCooldown
           ? "cooldown"
           : "running";
-    return {
-      ok: true,
+    const ready =
+      worker === "running" ||
+      worker === "cooldown" ||
+      (!workerEnabled && worker === "inactive");
+    const payload = {
+      ok: worker !== "delayed",
+      db: "ok",
+      live: true,
+      ready,
+      workerEnabled,
       queue: queue.depth,
       worker,
       ...(inCooldown
         ? { cooldownUntil: new Date(cooldownUntil).toISOString() }
         : {}),
     };
+    return reply.code(worker === "delayed" ? 503 : 200).send(payload);
   });
   api.post(
     "/api/:h/sync",
@@ -193,8 +271,14 @@ export async function app(
       const { force } = z
         .object({ force: z.literal("1").optional() })
         .parse(req.query);
-      if (!(await enqueue(h, !!force)))
-        return reply.code(429).send({ error: "Sync queue full. Retry later." });
+      const outcome = await enqueueResult(h, !!force, clientKey(req.ip));
+      if (!outcome.ok)
+        return reply.code(429).send({
+          error:
+            outcome.reason === "client_limit"
+              ? "Too many profiles queued from your connection. Wait for one to finish."
+              : "Sync queue full. Retry later.",
+        });
       return reply.code(202).send(await status(h));
     },
   );
@@ -204,9 +288,22 @@ export async function app(
   );
   api.get(
     "/api/:h/peers",
-    { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } },
-    async (req) =>
-      peers(params.parse(req.params).h, filters.parse(req.query).zone),
+    { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } },
+    async (req) => {
+      const h = params.parse(req.params).h;
+      const zone = filters.parse(req.query).zone;
+      const s = await status(h);
+      const key = [
+        h,
+        zone,
+        s.updated ? new Date(s.updated).toISOString() : "",
+      ].join("|");
+      const hit = peersCache.get(key);
+      if (hit) return hit;
+      const res = await peers(h, zone);
+      peersCache.set(key, res, Buffer.byteLength(JSON.stringify(res)));
+      return res;
+    },
   );
   api.get(
     "/api/:h/skills",
@@ -245,15 +342,10 @@ export async function app(
       const s = await status(h);
       if (s.state !== "complete")
         return reply.code(409).send({ error: "Wait for complete history." });
-      const catalog = await sql`select data from problems where catalog`;
+      const catalog = await cachedCatalog();
       return {
         catalog: catalog.length,
-        items: recommend(
-          await history(h),
-          catalog.map((r) => r.data as Problem),
-          s.info?.rating,
-          mode,
-        ),
+        items: recommend(await history(h), catalog, s.info?.rating, mode),
       };
     },
   );
@@ -276,12 +368,12 @@ export async function app(
       const s = await status(h);
       if (s.state !== "complete")
         return reply.code(409).send({ error: "Wait for complete history." });
-      const catalog = await sql`select data from problems where catalog`;
+      const catalog = await cachedCatalog();
       return {
         catalog: catalog.length,
         items: recommend(
           await history(h),
-          catalog.map((r) => r.data as Problem),
+          catalog,
           s.info?.rating,
           options.mode,
           undefined,

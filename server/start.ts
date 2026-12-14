@@ -1,4 +1,10 @@
-import { app, beat, setCooldown } from "./api.ts";
+import {
+  app,
+  beat,
+  invalidateCatalogCache,
+  setCooldown,
+  setWorkerEnabled,
+} from "./api.ts";
 import { client, CooldownError, sleep } from "./cf.ts";
 import { config, sql } from "./db.ts";
 import {
@@ -7,7 +13,10 @@ import {
   runJob,
   getCooldownUntil,
   setCooldownUntil,
+  nextCatalogDelay,
 } from "./sync.ts";
+const enabled = process.env.DISABLE_WORKER !== "1";
+setWorkerEnabled(enabled);
 const api = await app(true);
 await api.listen({ port: config.PORT, host: config.HOST });
 const ac = new AbortController();
@@ -22,7 +31,8 @@ const cf = client(fetch, {
 });
 async function worker() {
   let reset = true,
-    check = 0;
+    check = 0,
+    catalogFailures = 0;
   try {
     cooldownUntil = await getCooldownUntil();
     setCooldown(cooldownUntil);
@@ -52,10 +62,21 @@ async function worker() {
       }
       if (await runJob(cf, ac.signal)) continue;
       if (Date.now() > check) {
-        check = Date.now() + 3600000;
-        const [fresh] =
-          await sql`select updated from catalog_sync where updated>now()-interval '24 hours'`;
-        if (!fresh) await catalog(cf);
+        try {
+          const [fresh] =
+            await sql`select updated from catalog_sync where updated>now()-interval '24 hours'`;
+          if (!fresh) {
+            await catalog(cf);
+            invalidateCatalogCache();
+          }
+          catalogFailures = 0;
+          check = Date.now() + nextCatalogDelay(0);
+        } catch (ce) {
+          if (ce instanceof CooldownError || ac.signal.aborted) throw ce;
+          catalogFailures++;
+          check = Date.now() + nextCatalogDelay(catalogFailures);
+          api.log.error("Catalog refresh failed");
+        }
       }
     } catch (e) {
       if (ac.signal.aborted) break;
@@ -72,7 +93,7 @@ async function worker() {
     await sleep(1000, ac.signal).catch(() => {});
   }
 }
-const done = process.env.DISABLE_WORKER === "1" ? Promise.resolve() : worker();
+const done = enabled ? worker() : Promise.resolve();
 async function stop() {
   ac.abort();
   await api.close();

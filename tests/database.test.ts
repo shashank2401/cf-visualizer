@@ -9,6 +9,8 @@ it("queues once, resumes, persists rejudges and compares unrated profiles", asyn
   await sql`create schema if not exists cf_test`;
   await sql.file("server/schema.sql");
   await sql.file("server/003-sync.sql");
+  await sql.file("server/004-reliability.sql");
+  await sql.file("server/005-reliability-perf.sql");
   const api = await app();
   const h = randomUUID().slice(0, 12);
   const p = { index: "Z", name: h, tags: [] };

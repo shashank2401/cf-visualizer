@@ -9,7 +9,13 @@ if (
 )
   throw Error("Test environment required");
 await sql`create schema if not exists cf_test`;
-for (const file of ["schema", "002-private", "003-sync", "004-reliability"])
+for (const file of [
+  "schema",
+  "002-private",
+  "003-sync",
+  "004-reliability",
+  "005-reliability-perf",
+])
   await sql.file("server/" + file + ".sql");
 const { config, authorize } = await testProvider();
 const api = await app(true, config);
