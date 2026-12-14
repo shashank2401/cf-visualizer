@@ -21,47 +21,38 @@ and relevant source before editing. Preserve user edits. Leave `main` untouched.
 
 ## Evidence and release status
 
-- **Iteration 3 remediation & remote CI verified (2026-12-14).** Remote `origin/v2-development` at
-  `e1bf803ce15e2f9b0a0c3ff88c20d70cbeeabf02` passed all GitHub Actions checks in run `49193027241`
-  (including sequential Vitest execution across `cf_test`, `38/38` Vitest tests, `5/5` Playwright tests,
-  lint, typecheck, build, and `pnpm audit`). All 18 findings from [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md)
-  were addressed (`16` fixed, `2` low-severity items partially deferred; see [REMEDIATION.md](REMEDIATION.md)).
-- **Final verification & targeted fixes completed (2026-12-14, see [FINAL_REVIEW.md](FINAL_REVIEW.md)).**
-  Reviewed the full `047f894..e1bf803` diff (`33` files), identified 4 follow-up code issues (`FR-01`–`FR-04`),
-  and resolved all 4 in code with targeted regression tests:
-  - `FR-01`: Added timezone-aware civil date to `overviewCache` key + 10-minute TTL (`server/api.ts`).
-  - `FR-02`: `GET /api/health` now returns structured HTTP `503` when `workerEnabled` & `worker: "inactive"`
-    or during a PostgreSQL outage (`db: "down"`).
-  - `FR-03`: Unified workspace quota byte accounting on `octet_length(...::jsonb::text)` in `server/auth.ts`.
-  - `FR-04`: Wrapped `GET /api/private/export` pre-check (including wrapper overhead) and `.cursor(5)` stream
-    in a single `REPEATABLE READ READ ONLY` snapshot and aborted on overflow instead of silently truncating.
-  - **Fresh local validation (all PASS):** `pnpm lint`, `pnpm typecheck`, `pnpm test` (**41/41** passed across
-    6 files), `pnpm build` (`2.03 s`), `pnpm e2e` (**5/5** passed in `18.6 s`), and `pnpm audit`
-    (`No known vulnerabilities found`).
-  - **Verdict: READY FOR STAGING DEPLOYMENT** (zero open code-level defects; 4 operational launch gates remain).
-- **Deployment & UI redesign plans completed (2026-12-14).**
-  - [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md): Verified December 2026 provider pricing and limits. Recommends
-    a single **Hetzner Cloud `CX23`** VPS (`€5.99/mo`, 4 GB RAM, Docker Compose + Caddy TLS) + **Cloudflare R2**
-    free tier (`$0`, 10 GB) for encrypted nightly `pg_dump` backups (~`$7.50/mo` incl. domain), with **Fly.io**
-    (`~$5.70/mo` net after `$5` credit for 1 GB Machine + Managed Postgres Developer) as the lowest-ops PaaS
-    alternative. Explains why serverless free DBs (Neon/Prisma/Render) fail under the 1-second worker poll.
-  - [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md): Recommends **Tailwind CSS v4 + selective shadcn/ui (Radix)
-    + existing Lucide React + existing Recharts v3** (rejects Tremor to avoid overlapping libraries) in a
-    5-phase Linear/Vercel/GitHub-inspired rollout preserving all backend APIs and E2E hooks.
-- **Remaining operational launch gates:** Real Google OAuth round-trip behind HTTPS with an owned domain,
-  single-replica Node 24 + PostgreSQL 16 staging deployment with verified `TRUST_PROXY` client IP isolation,
-  removal of incompatible `vercel.json`, and an executed `pg_dump`/`pg_restore` drill with least-privilege
-  DB roles.
+- **Iteration 3 remediation & final fixes verified on remote CI (2026-12-14).** Remote `origin/v2-development`
+  at `d2081eee4dc3547fd648e002852e1e241e9e30ba` passed all GitHub Actions checks in run `49261287406` (`41/41`
+  Vitest tests, `5/5` Playwright tests, lint, typecheck, build, `pnpm audit`). All 18 findings from
+  [INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) and all 4 follow-up findings (`FR-01`–`FR-04`) from
+  [FINAL_REVIEW.md](FINAL_REVIEW.md) are resolved.
+- **Iteration 4 UI redesign (Phases 1–3) implemented on local branch `ui-redesign` (2026-12-14, unpushed).**
+  See [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md). Built on `ui-redesign` branched from `d2081ee`:
+  - **Foundation:** Tailwind CSS v4 (`@tailwindcss/vite`), self-hosted Inter & JetBrains Mono variable fonts,
+    selective Radix UI primitives (`Dialog`/`Sheet`, `Popover`, `Tooltip`, `DropdownMenu`, `Slot`), reusable
+    `src/components/ui/*` library, searchable `ZonePicker`, `⌘K` `HandleSwitcher`, and `Heatmap`.
+  - **Redesigned surfaces:** Landing page (`src/views/Landing.tsx` with interactive workspace preview),
+    Application shell (`src/Dashboard.tsx` persistent desktop sidebar, mobile Sheet drawer + tab bar, sticky
+    header, filter toolbar with date presets, `AccountMenu` Radix Dialog), and Overview dashboard
+    (`src/views/Overview.tsx`, upgraded Recharts `src/Charts.tsx`). Un-redesigned tabs (`Skills`, `Contests`,
+    `Practice`, `Revision`, `Submissions`, `Compare`) remain 100% functional under scoped `.legacy-view`.
+  - **Fresh local validation on `ui-redesign` (all PASS):** `pnpm lint`, `pnpm typecheck`, `pnpm test`
+    (**41/41**), `pnpm build` (`2.07 s`), `pnpm e2e` (**5/5**, updated only the timezone combobox selector in
+    `e2e/workflows.spec.ts`), `pnpm audit` (`0` vulnerabilities), and visual QA across `1920×1080`,
+    `1440×900`, `1024×768`, and `390×844` (zero horizontal overflow in all 4 viewports, light & dark themes).
+- **Remaining operational launch gates (see [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md)):** Real Google OAuth
+  round-trip behind HTTPS with an owned domain, single-replica Node 24 + PostgreSQL 16 staging deployment
+  (Hetzner `CX23` or Fly.io) with verified `TRUST_PROXY` client IP isolation, removal of incompatible
+  `vercel.json`, and an executed `pg_dump`/`pg_restore` drill with least-privilege DB roles.
 
 ## Priorities in order
 
-1. Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy`
-   page, retire `vercel.json`) and push approved `v2-development` commits to verify remote CI.
-2. Execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) Phases 1–3: provision staging (Hetzner `CX23` or Fly.io),
-   verify `TRUST_PROXY` client IP isolation, test the real Google OAuth lifecycle with two accounts, and
-   complete the `pg_dump`/`pg_restore` drill with least-privilege DB roles.
-3. Execute [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md) Phases 1–5 (Tailwind v4 + shadcn/ui + Recharts upgrade)
-   either before public promotion or immediately after staging verification.
+1. Review the `ui-redesign` visual direction (before/after screenshots and live preview) before deciding
+   whether to extend the redesign to Phases 4–5 (`Skills`, `Contests`, `Submissions`, `Compare`, `Practice`,
+   `Revision`) and retire `src/styles/legacy.css`.
+2. Merge approved UI changes into `v2-development` (only after explicit approval) and verify remote CI.
+3. Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy`
+   page, retire `vercel.json`) and execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) Phases 1–3 on staging.
 4. Deploy to production only after explicit approval and passing all staging gates above.
 
 **Deferred post-launch** · `schema_migrations` version table (before next non-idempotent DDL), keyset cursor

@@ -1,8 +1,11 @@
 # CF Intelligence — Professional UI Redesign Plan
 
-- **Prepared:** 2026-12-14
-- **Design direction:** High-density, calm, precision developer analytics inspired by **Linear**, **Vercel**, and **GitHub** (crisp 1px hairlines, refined neutral surfaces, restrained semantic accents, tabular numerals, keyboard-first navigation, zero gimmicky gradients or clutter).
-- **Scope:** Planning only — no libraries installed and no frontend files modified yet. Preserves 100% of existing functionality, privacy/security boundaries, honest metric disclosures, and backend APIs (zero backend changes required).
+- **Prepared:** 2026-12-14 | **Updated:** 2026-12-14 (Phases 1–3 implemented on local branch `ui-redesign`)
+- **Design direction:** High-density, calm, precision developer analytics inspired by **Linear**, **Vercel**, **GitHub**, and **Raycast** (crisp 1px hairlines, refined obsidian dark / neutral light surfaces, restrained emerald-teal accents, tabular numerals, keyboard-first navigation, zero gimmicky gradients or clutter).
+- **Implementation status:**
+  - **Completed on `ui-redesign`:** Design system & UI primitives (`src/index.css`, `src/components/ui/*`, `BrandMark`, `ZonePicker`, `HandleSwitcher`, `Heatmap`), Landing page (`src/views/Landing.tsx`), Application shell & Account dialog (`src/Dashboard.tsx`, `src/Account.tsx`, `src/main.tsx`), and Overview dashboard & Recharts upgrade (`src/views/Overview.tsx`, `src/Charts.tsx`). Verified across `1920×1080`, `1440×900`, `1024×768`, and `390×844` (zero horizontal overflow), light & dark themes, `41/41` Vitest, `5/5` Playwright, lint, typecheck, build, and `pnpm audit` (0 vulnerabilities).
+  - **Remaining (deferred pending visual direction review):** Phases 4–5 — redesigning `Skills`, `Contests`, `Submissions`, `Compare`/`Peers`, `Practice`, and `Revision` views (currently styled cleanly under scoped `.legacy-view` in `src/styles/legacy.css`), then retiring `src/styles/legacy.css`.
+- **Preservation guarantee:** 100% of existing API contracts, authentication/CSRF boundaries, guest & private workspace persistence, analytics formulas, and honest model disclosures are preserved without backend changes.
 
 ---
 
