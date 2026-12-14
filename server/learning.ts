@@ -1,0 +1,1015 @@
+import {
+  MAX_NOTES,
+  MergeLimitError,
+  classifyAssignment,
+  documentSchemaVersion,
+  isAssignmentCompleted,
+  normalizeNote,
+  upgradeToV2,
+  type ItemOutcome,
+  type NoteKind,
+  type ReviewGrade,
+  type Workspace,
+  type WorkspaceAssignment,
+  type WorkspaceNote,
+  type WorkspaceReview,
+  type WorkspaceSession,
+  type WorkspaceV2,
+} from "./workspace.ts";
+import type { Problem } from "./cf.ts";
+
+export const DAY_MS = 86_400_000;
+export const MIN_EASE = 1.3;
+export const MAX_EASE = 2.8;
+export const FOCUS_BATCH_LIMIT = 5;
+const MAX_REVIEWS = 500;
+
+export type EvidenceMap = Record<string, [number, number]>;
+
+export type EnqueueTarget = "revision" | "retry" | "none";
+
+export type DefaultEnqueueSpec = {
+  kind: EnqueueTarget;
+  delayDays: number;
+  ease: number;
+  defaultOn: boolean;
+  label: string;
+};
+
+export type OutcomeInput = {
+  outcome: ItemOutcome;
+  feedback?: "Hard" | "Right" | "Easy";
+  mistake?: string;
+  reflection?: string;
+  solveMinutes?: number;
+  publicAcAt?: number;
+};
+
+export type WrapUpChoice = {
+  index: number;
+  enqueue: EnqueueTarget;
+  delayDays?: number;
+  mistake?: string;
+  reflection?: string;
+};
+
+export type SchedulePreview = {
+  ok: boolean;
+  assisted: boolean;
+  nextStage: number;
+  nextEase: number;
+  nextIntervalDays: number;
+  nextLapses: number;
+  nextDue: number;
+};
+
+export type PartitionedQueueItem = {
+  id: string;
+  note: WorkspaceNote;
+  kind: NoteKind;
+  overdueDays: number;
+  isDue: boolean;
+  canGraduate: boolean;
+};
+
+export type PartitionedRevisionQueue = {
+  dueRevisions: PartitionedQueueItem[];
+  focusBatch: PartitionedQueueItem[];
+  remainingDue: PartitionedQueueItem[];
+  upcomingRevisions: PartitionedQueueItem[];
+  retryReminders: PartitionedQueueItem[];
+  dueRetryCount: number;
+  bookmarks: PartitionedQueueItem[];
+  mastered: PartitionedQueueItem[];
+  counts: {
+    dueRevisions: number;
+    upcomingRevisions: number;
+    retryReminders: number;
+    dueRetries: number;
+    bookmarks: number;
+    mastered: number;
+    total: number;
+  };
+};
+
+export class SessionConflictError extends Error {
+  readonly code = "ACTIVE_SESSION_EXISTS";
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, n));
+}
+
+export function problemId(p: Pick<Problem, "contestId" | "index">): string {
+  return p.contestId + "/" + p.index;
+}
+
+function asV2(doc: Workspace): WorkspaceV2 {
+  return documentSchemaVersion(doc) === 2
+    ? (doc as WorkspaceV2)
+    : upgradeToV2(doc);
+}
+
+function makeEventId(sessionId: string, index: number, nowMs: number): string {
+  const prefix = sessionId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "sess";
+  return `evt-${prefix}-${index}-${(nowMs % 1_000_000_000).toString(36)}`.slice(
+    0,
+    40,
+  );
+}
+
+function makeReviewId(nowMs: number, count: number): string {
+  return `rev-${nowMs.toString(36)}-${count}`.slice(0, 40);
+}
+
+function isClassifiedMistake(m: string | undefined): m is string {
+  if (!m) return false;
+  const trimmed = m.trim();
+  return trimmed.length > 0 && trimmed !== "Unclassified";
+}
+
+// ---------------------------------------------------------------------------
+// Session lifecycle
+// ---------------------------------------------------------------------------
+
+export function getActiveSession(
+  doc: Workspace,
+): WorkspaceSession | undefined {
+  return doc.sessions.find((s) => s.state === "Active");
+}
+
+export function canStartSession(
+  doc: Workspace,
+  sessionId: string,
+): { allowed: boolean; conflictingSession?: WorkspaceSession } {
+  const active = getActiveSession(doc);
+  if (active && active.id !== sessionId) {
+    return { allowed: false, conflictingSession: active };
+  }
+  return { allowed: true };
+}
+
+export function startSession(
+  doc: Workspace,
+  sessionId: string,
+  nowMs: number,
+): WorkspaceV2 {
+  const guard = canStartSession(doc, sessionId);
+  if (!guard.allowed) {
+    throw new SessionConflictError(
+      "Finish or abandon your active session before starting another.",
+    );
+  }
+  const base = asV2(doc);
+  return {
+    ...base,
+    sessions: base.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            state: "Active" as const,
+            started: s.started ?? nowMs,
+          }
+        : s,
+    ),
+  };
+}
+
+/**
+ * Transitions a session to Abandoned while preserving all recorded item outcomes
+ * and timestamps for history and learning diagnostics.
+ */
+export function abandonSession(
+  doc: Workspace,
+  sessionId: string,
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  return {
+    ...base,
+    sessions: base.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            state: "Abandoned" as const,
+            ended: s.ended ?? nowMs,
+          }
+        : s,
+    ),
+  };
+}
+
+/**
+ * Records or edits an assignment's outcome in place.
+ * Reuses a stable `eventId` per assignment so editing an outcome replaces its
+ * previous learning contribution instead of duplicating signals.
+ */
+export function recordAssignmentOutcome(
+  doc: Workspace,
+  sessionId: string,
+  index: number,
+  input: OutcomeInput,
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const solved =
+    input.outcome === "solved_independent" ||
+    input.outcome === "solved_hint" ||
+    input.outcome === "solved_editorial";
+
+  return {
+    ...base,
+    sessions: base.sessions.map((s) => {
+      if (s.id !== sessionId) return s;
+      const items = s.items.map((raw, i) => {
+        if (i !== index) return raw;
+        const item = raw as WorkspaceAssignment;
+        const eventId = item.eventId ?? makeEventId(s.id, i, nowMs);
+        const recordedAt = item.recordedAt ?? nowMs;
+        const publicAcAt = input.publicAcAt ?? item.publicAcAt;
+        const method: WorkspaceAssignment["method"] =
+          input.outcome === "solved_editorial"
+            ? "Editorial"
+            : solved
+              ? publicAcAt
+                ? "Public AC"
+                : "Manual"
+              : undefined;
+        const next: WorkspaceAssignment = {
+          p: item.p,
+          role: item.role,
+          eventId,
+          outcome: input.outcome,
+          recordedAt,
+        };
+        if (solved) {
+          next.done = publicAcAt ?? item.done ?? nowMs;
+        }
+        if (method) next.method = method;
+        const feedback = input.feedback ?? item.feedback;
+        if (feedback) next.feedback = feedback;
+        const mistake =
+          input.mistake !== undefined ? input.mistake : item.mistake;
+        if (mistake !== undefined && mistake.length > 0) next.mistake = mistake;
+        const reflection =
+          input.reflection !== undefined
+            ? input.reflection.slice(0, 600)
+            : item.reflection;
+        if (reflection !== undefined && reflection.length > 0) {
+          next.reflection = reflection;
+        }
+        const solveMinutes =
+          input.solveMinutes !== undefined
+            ? Math.min(600, Math.max(0, Math.round(input.solveMinutes)))
+            : item.solveMinutes;
+        if (solveMinutes !== undefined) next.solveMinutes = solveMinutes;
+        if (publicAcAt !== undefined) next.publicAcAt = publicAcAt;
+        if (item.dismissedAcAt !== undefined) {
+          next.dismissedAcAt = item.dismissedAcAt;
+        }
+        if (item.enqueuedKind !== undefined) {
+          next.enqueuedKind = item.enqueuedKind;
+        }
+        return next;
+      });
+      return { ...s, items };
+    }),
+  };
+}
+
+export function patchAssignmentMeta(
+  doc: Workspace,
+  sessionId: string,
+  index: number,
+  patch: Partial<
+    Pick<
+      WorkspaceAssignment,
+      "feedback" | "mistake" | "reflection" | "solveMinutes"
+    >
+  >,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  return {
+    ...base,
+    sessions: base.sessions.map((s) => {
+      if (s.id !== sessionId) return s;
+      return {
+        ...s,
+        items: s.items.map((raw, i) => {
+          if (i !== index) return raw;
+          const next: WorkspaceAssignment = { ...(raw as WorkspaceAssignment) };
+          if (patch.feedback !== undefined) next.feedback = patch.feedback;
+          if (patch.mistake !== undefined) {
+            if (patch.mistake) next.mistake = patch.mistake;
+            else delete next.mistake;
+          }
+          if (patch.reflection !== undefined) {
+            const trimmed = patch.reflection.slice(0, 600);
+            if (trimmed) next.reflection = trimmed;
+            else delete next.reflection;
+          }
+          if (patch.solveMinutes !== undefined) {
+            next.solveMinutes = Math.min(
+              600,
+              Math.max(0, Math.round(patch.solveMinutes)),
+            );
+          }
+          return next;
+        }),
+      };
+    }),
+  };
+}
+
+/**
+ * Undoes a recorded assignment outcome cleanly (keeping problem & role intact).
+ */
+export function clearAssignmentOutcome(
+  doc: Workspace,
+  sessionId: string,
+  index: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  return {
+    ...base,
+    sessions: base.sessions.map((s) => {
+      if (s.id !== sessionId) return s;
+      return {
+        ...s,
+        items: s.items.map((raw, i) => {
+          if (i !== index) return raw;
+          const item = raw as WorkspaceAssignment;
+          const cleaned: WorkspaceAssignment = {
+            p: item.p,
+            role: item.role,
+          };
+          if (item.dismissedAcAt !== undefined) {
+            cleaned.dismissedAcAt = item.dismissedAcAt;
+          }
+          return cleaned;
+        }),
+      };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public acceptance evidence (observation only — never auto-confirmed)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns the candidate public acceptance timestamp (ms) for an active session
+ * assignment, or `undefined` if no unconfirmed post-start acceptance exists.
+ *
+ * Rules:
+ * - Only active sessions with a `started` timestamp trigger prompts.
+ * - Accepts repeated ACs: checks both `first` and `latest` strictly > `started`.
+ * - Ignores an AC timestamp already confirmed (`publicAcAt`) or dismissed (`dismissedAcAt`),
+ *   while still surfacing a strictly newer repeat AC if the item is unresolved or stuck.
+ * - Never auto-confirms or mutates other assignments.
+ */
+export function detectPublicAcCandidate(
+  session: WorkspaceSession,
+  rawItem: WorkspaceAssignment,
+  evidence: EvidenceMap | undefined,
+): number | undefined {
+  if (session.state !== "Active" || !session.started || !evidence) {
+    return undefined;
+  }
+  const cls = classifyAssignment(rawItem);
+  // Already solved (independent, hint, editorial, or legacy completed) → no prompt
+  if (
+    cls === "independent" ||
+    cls === "hint" ||
+    cls === "editorial" ||
+    cls === "unknown_completed"
+  ) {
+    return undefined;
+  }
+  const entry = evidence[problemId(rawItem.p)];
+  if (!entry) return undefined;
+  const threshold = Math.max(
+    session.started,
+    rawItem.dismissedAcAt ?? 0,
+    rawItem.publicAcAt ?? 0,
+    cls === "stuck" ? (rawItem.recordedAt ?? 0) : 0,
+  );
+  // Check earliest valid AC strictly after threshold, falling back to latest (repeat AC)
+  return entry.find((ts) => ts > threshold);
+}
+
+export function dismissPublicAc(
+  doc: Workspace,
+  sessionId: string,
+  index: number,
+  acTimestamp: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  return {
+    ...base,
+    sessions: base.sessions.map((s) => {
+      if (s.id !== sessionId) return s;
+      return {
+        ...s,
+        items: s.items.map((raw, i) => {
+          if (i !== index) return raw;
+          const item = raw as WorkspaceAssignment;
+          return {
+            ...item,
+            dismissedAcAt: Math.max(item.dismissedAcAt ?? 0, acTimestamp),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Selective enqueue defaults & session wrap-up
+// ---------------------------------------------------------------------------
+
+export function defaultEnqueueChoice(
+  item: WorkspaceAssignment,
+): DefaultEnqueueSpec {
+  const cls = classifyAssignment(item);
+  if (cls === "editorial") {
+    return {
+      kind: "revision",
+      delayDays: 1,
+      ease: 1.7,
+      defaultOn: true,
+      label: "Revision in 1d (editorial-assisted)",
+    };
+  }
+  if (cls === "hint") {
+    return {
+      kind: "revision",
+      delayDays: 2,
+      ease: 1.9,
+      defaultOn: true,
+      label: "Revision in 2d (hint-assisted)",
+    };
+  }
+  if (cls === "stuck") {
+    return {
+      kind: "retry",
+      delayDays: 2,
+      ease: 1.7,
+      defaultOn: true,
+      label: "Retry reminder in 2d (unresolved)",
+    };
+  }
+  if (cls === "independent" && item.feedback === "Hard") {
+    return {
+      kind: "revision",
+      delayDays: 3,
+      ease: 2.0,
+      defaultOn: true,
+      label: "Revision in 3d (difficult solve)",
+    };
+  }
+  if (cls === "independent" || cls === "unknown_completed") {
+    return {
+      kind: "none",
+      delayDays: 0,
+      ease: 2.2,
+      defaultOn: false,
+      label: "Opt-in revision (comfortable solve)",
+    };
+  }
+  return {
+    kind: "none",
+    delayDays: 0,
+    ease: 2.1,
+    defaultOn: false,
+    label: "Not queued automatically",
+  };
+}
+
+export function finishSessionWithWrapUp(
+  doc: Workspace,
+  sessionId: string,
+  choices: WrapUpChoice[] | undefined,
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const target = base.sessions.find((s) => s.id === sessionId);
+  if (!target) return base;
+
+  const choiceByIndex = new Map<number, WrapUpChoice>();
+  for (const c of choices ?? []) choiceByIndex.set(c.index, c);
+
+  const nextNotes: Record<string, WorkspaceNote> = { ...base.notes };
+  const nextItems: WorkspaceAssignment[] = target.items.map((raw, i) => {
+    const item = { ...(raw as WorkspaceAssignment) };
+    const override = choiceByIndex.get(i);
+    const def = defaultEnqueueChoice(item);
+
+    if (override?.mistake !== undefined) {
+      if (override.mistake) item.mistake = override.mistake;
+      else delete item.mistake;
+    }
+    if (override?.reflection !== undefined) {
+      const trimmed = override.reflection.slice(0, 600);
+      if (trimmed) item.reflection = trimmed;
+      else delete item.reflection;
+    }
+
+    const enqueue = override ? override.enqueue : def.kind;
+    item.enqueuedKind = enqueue;
+
+    if (enqueue === "none") return item;
+
+    const pid = problemId(item.p);
+    const existing = nextNotes[pid] as WorkspaceNote | undefined;
+    if (!existing && Object.keys(nextNotes).length >= MAX_NOTES) {
+      throw new MergeLimitError(
+        `Cannot queue ${pid}: workspace reached the ${MAX_NOTES}-problem limit. Remove unused bookmarks or notes first.`,
+      );
+    }
+
+    const delayDays =
+      override?.delayDays && override.delayDays > 0
+        ? override.delayDays
+        : def.delayDays > 0
+          ? def.delayDays
+          : enqueue === "retry"
+            ? 2
+            : 3;
+
+    const norm = existing ? normalizeNote(existing) : undefined;
+    const itemCompleted = isAssignmentCompleted(item);
+    const cls = classifyAssignment(item);
+    const eventTime = item.recordedAt ?? item.done ?? nowMs;
+    const eventId = item.eventId ?? makeEventId(target.id, i, nowMs);
+    item.eventId = eventId;
+
+    // Preserve existing note text while appending any new reflection
+    const reflection = item.reflection?.trim() ?? "";
+    const existingText = existing?.note.trim() ?? "";
+    let mergedNote = existing?.note ?? "";
+    if (reflection) {
+      if (!existingText) mergedNote = reflection;
+      else if (!existingText.includes(reflection)) {
+        mergedNote = `${existingText}\n${reflection}`.slice(0, 4000);
+      }
+    }
+
+    const mistake = isClassifiedMistake(item.mistake)
+      ? item.mistake
+      : (existing?.mistake ?? "Unclassified");
+    const mistakeAt = isClassifiedMistake(item.mistake)
+      ? eventTime
+      : existing?.mistakeAt;
+
+    const nextNote: WorkspaceNote = {
+      p: item.p,
+      note: mergedNote,
+      mistake,
+      assisted:
+        cls === "editorial" || cls === "hint"
+          ? true
+          : (existing?.assisted ?? false),
+      stage: existing?.stage ?? 0,
+      due: nowMs + delayDays * DAY_MS,
+      kind: enqueue,
+      state: "active",
+      ease: existing
+        ? Math.min(norm!.ease, def.ease)
+        : def.ease,
+      intervalDays: delayDays,
+      lapses: norm?.lapses ?? 0,
+      everCompleted: Boolean(norm?.everCompleted || itemCompleted),
+      createdAt: existing?.createdAt ?? nowMs,
+      sourceEventId: eventId,
+      ...(mistakeAt !== undefined ? { mistakeAt } : {}),
+      ...(existing?.reviews ? { reviews: existing.reviews } : {}),
+    };
+    nextNotes[pid] = nextNote;
+    return item;
+  });
+
+  return {
+    ...base,
+    notes: nextNotes,
+    sessions: base.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            state: "Completed" as const,
+            ended: s.ended ?? nowMs,
+            wrappedUpAt: nowMs,
+            items: nextItems,
+          }
+        : s,
+    ),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Bookmarks vs Retry Reminders vs Revision
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates a clean bookmark entry (`kind: "bookmark"`). Untouched bookmarks
+ * never appear as overdue revision tasks.
+ */
+export function createBookmarkNote(p: Problem, nowMs: number): WorkspaceNote {
+  return {
+    p: p as WorkspaceNote["p"],
+    note: "",
+    mistake: "Unclassified",
+    assisted: false,
+    stage: 0,
+    due: 0,
+    kind: "bookmark",
+    state: "active",
+    ease: 2.1,
+    intervalDays: 0,
+    lapses: 0,
+    everCompleted: false,
+    createdAt: nowMs,
+  };
+}
+
+export function addBookmark(
+  doc: Workspace,
+  p: Problem,
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const pid = problemId(p);
+  if (base.notes[pid]) return base;
+  if (Object.keys(base.notes).length >= MAX_NOTES) {
+    throw new MergeLimitError(
+      `Cannot bookmark ${pid}: workspace reached the ${MAX_NOTES}-problem limit.`,
+    );
+  }
+  return {
+    ...base,
+    notes: {
+      ...base.notes,
+      [pid]: createBookmarkNote(p, nowMs),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive CP-calibrated SM-2 revision scheduler
+// ---------------------------------------------------------------------------
+
+/**
+ * Deterministic, interpretable CP-calibrated SM-2 scheduler.
+ *
+ * - `forgot`: resets independent streak (`stage = 0`), reduces ease by 0.25
+ *   (min 1.3), schedules retry in +1 day (never immediately overdue at `due=0`),
+ *   increments `lapses`, and preserves `everCompleted`.
+ * - `hard`: assisted/hinted recall (`ok: true, assisted: true`); does NOT
+ *   advance independent streak `stage`, reduces ease by 0.12 (min 1.3),
+ *   gentle bounded interval `[1, 21]` days.
+ * - `good`: independent recall (`ok: true, assisted: false`); advances `stage`,
+ *   increases ease by +0.05 (max 2.8), interval `1d/2d → 5d → round(I * ease)`
+ *   capped at 90d.
+ * - `easy`: fluent independent recall (`ok: true, assisted: false`); advances
+ *   `stage`, increases ease by +0.15 (max 2.8), interval `4d → 10d → round(I * ease * 1.3)`
+ *   capped at 120d.
+ */
+export function computeNextSchedule(
+  note: WorkspaceNote,
+  grade: ReviewGrade,
+  nowMs: number,
+): SchedulePreview {
+  const norm = normalizeNote(note);
+  const ef = clamp(norm.ease, MIN_EASE, MAX_EASE);
+  const prevI = Math.max(0, norm.intervalDays);
+
+  if (grade === "forgot") {
+    const nextEase = clamp(round2(ef - 0.25), MIN_EASE, MAX_EASE);
+    return {
+      ok: false,
+      assisted: false,
+      nextStage: 0,
+      nextEase,
+      nextIntervalDays: 1,
+      nextLapses: norm.lapses + 1,
+      nextDue: nowMs + DAY_MS,
+    };
+  }
+
+  if (grade === "hard") {
+    const nextEase = clamp(round2(ef - 0.12), MIN_EASE, MAX_EASE);
+    const nextIntervalDays = clamp(Math.round(Math.max(1, prevI * 1.2)), 1, 21);
+    return {
+      ok: true,
+      assisted: true,
+      // Reviewed §5: hinted/hard recall must NOT advance independent streaks
+      nextStage: note.stage,
+      nextEase,
+      nextIntervalDays,
+      nextLapses: norm.lapses,
+      nextDue: nowMs + nextIntervalDays * DAY_MS,
+    };
+  }
+
+  if (grade === "good") {
+    const nextEase = clamp(round2(ef + 0.05), MIN_EASE, MAX_EASE);
+    const nextStage = Math.min(20, note.stage + 1);
+    let nextIntervalDays: number;
+    if (note.stage === 0) {
+      nextIntervalDays = note.assisted || norm.kind === "retry" ? 1 : 2;
+    } else if (note.stage === 1) {
+      nextIntervalDays = 5;
+    } else {
+      nextIntervalDays = clamp(
+        Math.round(Math.max(1, prevI) * nextEase),
+        1,
+        90,
+      );
+    }
+    return {
+      ok: true,
+      assisted: false,
+      nextStage,
+      nextEase,
+      nextIntervalDays,
+      nextLapses: norm.lapses,
+      nextDue: nowMs + nextIntervalDays * DAY_MS,
+    };
+  }
+
+  // grade === "easy"
+  const nextEase = clamp(round2(ef + 0.15), MIN_EASE, MAX_EASE);
+  const nextStage = Math.min(20, note.stage + 1);
+  let nextIntervalDays: number;
+  if (note.stage === 0) {
+    nextIntervalDays = 4;
+  } else if (note.stage === 1) {
+    nextIntervalDays = 10;
+  } else {
+    nextIntervalDays = clamp(
+      Math.round(Math.max(1, prevI) * nextEase * 1.3),
+      1,
+      120,
+    );
+  }
+  return {
+    ok: true,
+    assisted: false,
+    nextStage,
+    nextEase,
+    nextIntervalDays,
+    nextLapses: norm.lapses,
+    nextDue: nowMs + nextIntervalDays * DAY_MS,
+  };
+}
+
+export function previewNextIntervalDays(
+  note: WorkspaceNote,
+  grade: ReviewGrade,
+  nowMs = 0,
+): number {
+  return computeNextSchedule(note, grade, nowMs).nextIntervalDays;
+}
+
+export function applyReview(
+  doc: Workspace,
+  pid: string,
+  grade: ReviewGrade,
+  nowMs: number,
+  opts?: { noteDraft?: string; mistake?: string },
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const existing = base.notes[pid] as WorkspaceNote | undefined;
+  if (!existing) return base;
+
+  const norm = normalizeNote(existing);
+  const sched = computeNextSchedule(existing, grade, nowMs);
+  const prevReviews = (existing.reviews ?? []) as WorkspaceReview[];
+  const reviewEntry: WorkspaceReview = {
+    id: makeReviewId(nowMs, prevReviews.length),
+    at: nowMs,
+    ok: sched.ok,
+    grade,
+    assisted: sched.assisted,
+  };
+
+  // Promote bookmarks or successful retries into active revision;
+  // failed retry stays a retry reminder; failed revision stays revision while preserving everCompleted.
+  let nextKind: NoteKind = norm.kind;
+  if (norm.kind === "bookmark") {
+    nextKind = sched.ok ? "revision" : "retry";
+  } else if (norm.kind === "retry" && sched.ok) {
+    nextKind = "revision";
+  } else if (norm.kind === "legacy") {
+    nextKind = "revision";
+  }
+
+  const nextMistake =
+    opts?.mistake !== undefined ? opts.mistake : existing.mistake;
+  const mistakeChanged =
+    opts?.mistake !== undefined &&
+    opts.mistake !== existing.mistake &&
+    isClassifiedMistake(opts.mistake);
+
+  const nextNote: WorkspaceNote = {
+    ...existing,
+    note: opts?.noteDraft !== undefined ? opts.noteDraft.slice(0, 4000) : existing.note,
+    mistake: nextMistake,
+    assisted: sched.assisted,
+    stage: sched.nextStage,
+    due: sched.nextDue,
+    kind: nextKind,
+    state: "active",
+    ease: sched.nextEase,
+    intervalDays: sched.nextIntervalDays,
+    lapses: sched.nextLapses,
+    everCompleted: Boolean(norm.everCompleted || sched.ok),
+    createdAt: existing.createdAt ?? nowMs,
+    ...(mistakeChanged
+      ? { mistakeAt: nowMs }
+      : existing.mistakeAt !== undefined
+        ? { mistakeAt: existing.mistakeAt }
+        : {}),
+    reviews: [reviewEntry, ...prevReviews].slice(0, MAX_REVIEWS),
+  };
+  delete nextNote.retiredAt;
+
+  return {
+    ...base,
+    notes: {
+      ...base.notes,
+      [pid]: nextNote,
+    },
+  };
+}
+
+export function canGraduateMastered(note: WorkspaceNote): boolean {
+  const norm = normalizeNote(note);
+  if (norm.state !== "active") return false;
+  if (norm.kind === "bookmark" || norm.kind === "retry") return false;
+  if (note.stage < 4 || norm.intervalDays < 30) return false;
+  const latest = (note.reviews ?? [])[0] as WorkspaceReview | undefined;
+  if (!latest) return false;
+  if (latest.grade === "good" || latest.grade === "easy") return true;
+  if (latest.grade === undefined && latest.ok && !latest.assisted) return true;
+  return false;
+}
+
+export function retireAsMastered(
+  doc: Workspace,
+  pid: string,
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const existing = base.notes[pid] as WorkspaceNote | undefined;
+  if (!existing || !canGraduateMastered(existing)) return base;
+  return {
+    ...base,
+    notes: {
+      ...base.notes,
+      [pid]: {
+        ...existing,
+        state: "mastered",
+        retiredAt: nowMs,
+      },
+    },
+  };
+}
+
+export function reactivateNote(
+  doc: Workspace,
+  pid: string,
+  nowMs: number,
+  delayDays = 0,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const existing = base.notes[pid] as WorkspaceNote | undefined;
+  if (!existing) return base;
+  const norm = normalizeNote(existing);
+  const next: WorkspaceNote = {
+    ...existing,
+    kind: norm.kind === "bookmark" ? "revision" : norm.kind,
+    state: "active",
+    due: delayDays > 0 ? nowMs + delayDays * DAY_MS : nowMs,
+  };
+  delete next.retiredAt;
+  return {
+    ...base,
+    notes: {
+      ...base.notes,
+      [pid]: next,
+    },
+  };
+}
+
+export function postponeNote(
+  doc: Workspace,
+  pid: string,
+  days: number,
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const existing = base.notes[pid] as WorkspaceNote | undefined;
+  if (!existing) return base;
+  const anchor = Math.max(existing.due, nowMs);
+  return {
+    ...base,
+    notes: {
+      ...base.notes,
+      [pid]: {
+        ...existing,
+        due: anchor + Math.max(1, Math.round(days)) * DAY_MS,
+      },
+    },
+  };
+}
+
+export function partitionRevisionQueue(
+  doc: Workspace,
+  nowMs: number,
+): PartitionedRevisionQueue {
+  const dueRevisions: PartitionedQueueItem[] = [];
+  const upcomingRevisions: PartitionedQueueItem[] = [];
+  const retryReminders: PartitionedQueueItem[] = [];
+  const bookmarks: PartitionedQueueItem[] = [];
+  const mastered: PartitionedQueueItem[] = [];
+
+  for (const [pid, raw] of Object.entries(doc.notes)) {
+    const note = raw as WorkspaceNote;
+    const norm = normalizeNote(note);
+    const overdueDays =
+      note.due > 0 && note.due <= nowMs
+        ? Math.floor((nowMs - note.due) / DAY_MS)
+        : 0;
+    const isDue = note.due <= nowMs;
+    const item: PartitionedQueueItem = {
+      id: pid,
+      note,
+      kind: norm.kind,
+      overdueDays,
+      isDue,
+      canGraduate: canGraduateMastered(note),
+    };
+
+    if (norm.state === "mastered") {
+      mastered.push(item);
+    } else if (norm.kind === "bookmark") {
+      bookmarks.push(item);
+    } else if (norm.kind === "retry") {
+      retryReminders.push(item);
+    } else {
+      // "revision" and "legacy" preserve due vs upcoming semantics
+      if (isDue) dueRevisions.push(item);
+      else upcomingRevisions.push(item);
+    }
+  }
+
+  // Due revisions: most overdue first, then lower rating first, then pid
+  dueRevisions.sort(
+    (a, b) =>
+      b.overdueDays - a.overdueDays ||
+      (a.note.p.rating ?? 9999) - (b.note.p.rating ?? 9999) ||
+      a.id.localeCompare(b.id),
+  );
+  upcomingRevisions.sort(
+    (a, b) => a.note.due - b.note.due || a.id.localeCompare(b.id),
+  );
+  retryReminders.sort(
+    (a, b) => a.note.due - b.note.due || a.id.localeCompare(b.id),
+  );
+  bookmarks.sort(
+    (a, b) =>
+      (b.note.createdAt ?? 0) - (a.note.createdAt ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
+  mastered.sort(
+    (a, b) =>
+      (b.note.retiredAt ?? 0) - (a.note.retiredAt ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
+
+  const dueRetryCount = retryReminders.filter((r) => r.isDue).length;
+  return {
+    dueRevisions,
+    focusBatch: dueRevisions.slice(0, FOCUS_BATCH_LIMIT),
+    remainingDue: dueRevisions.slice(FOCUS_BATCH_LIMIT),
+    upcomingRevisions,
+    retryReminders,
+    dueRetryCount,
+    bookmarks,
+    mastered,
+    counts: {
+      dueRevisions: dueRevisions.length,
+      upcomingRevisions: upcomingRevisions.length,
+      retryReminders: retryReminders.length,
+      dueRetries: dueRetryCount,
+      bookmarks: bookmarks.length,
+      mastered: mastered.length,
+      total: Object.keys(doc.notes).length,
+    },
+  };
+}
