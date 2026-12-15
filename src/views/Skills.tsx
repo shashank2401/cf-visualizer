@@ -24,7 +24,11 @@ export function SkillsView({ a, h }: { a: Overview["stats"]; h: string }) {
   const list = [
     ...topics,
     ...coverageGaps.filter((g) => !topics.some((t) => t.tag === g.tag)),
-  ].filter((t) => t.tag.toLowerCase().includes(search.trim().toLowerCase()));
+  ].filter((t) =>
+    [t.tag, topicLabel(t.tag)].some((name) =>
+      name.toLowerCase().includes(search.trim().toLowerCase()),
+    ),
+  );
   if (order === "Proficiency") {
     list.sort(
       (x, y) =>

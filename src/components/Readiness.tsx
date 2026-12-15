@@ -1,14 +1,15 @@
+import { ArrowRight, ScanLine } from "lucide-react";
+import type { TopicAssessmentV2 as Topic } from "../../server/assessment";
+import { useTrainingHandle } from "../Account";
+import { practiceUrlFor } from "../trainingRoutes";
+import { Button } from "./ui/button";
+
 export const topicLabel = (tag: string) =>
   tag === "dp"
     ? "Dynamic programming"
     : tag === "dsu"
       ? "Disjoint set union"
       : tag;
-import { ArrowRight, ScanLine } from "lucide-react";
-import type { TopicAssessmentV2 as Topic } from "../../server/assessment";
-import { useTrainingHandle } from "../Account";
-import { practiceUrlFor } from "../trainingRoutes";
-import { Button } from "./ui/button";
 
 export function Gauge({ gap }: { gap: number }) {
   const width = Math.min(50, Math.abs(gap) / 5);

@@ -310,7 +310,12 @@ function DuelView({ a, b }: { a: Overview; b: Overview }) {
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="max-h-96 overflow-y-auto">
+              <div
+                role="region"
+                aria-label="Profile comparison"
+                tabIndex={0}
+                className="max-h-96 overflow-y-auto focus-visible:-outline-offset-2"
+              >
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-surface">
                     <TableRow className="hover:bg-transparent">
@@ -452,7 +457,12 @@ function PeersCard({ h, d }: { h: string; d: Overview }) {
             description="At least three other synchronized profiles within ±150 rating points and a rated, complete target profile are needed."
           />
         ) : (
-          <div className="max-h-96 overflow-y-auto">
+          <div
+            role="region"
+            aria-label="Local peer comparison"
+            tabIndex={0}
+            className="max-h-96 overflow-y-auto focus-visible:-outline-offset-2"
+          >
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-surface">
                 <TableRow className="hover:bg-transparent">

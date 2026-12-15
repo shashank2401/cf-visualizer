@@ -316,6 +316,12 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
                 {levels.length
                   ? `${num(totalSolved)} unique solves · ${rating != null ? "Current rating " + rating : "All levels"}`
                   : "Unique first acceptances by problem rating"}
+                {nearest && (
+                  <span className="ml-1 inline-flex items-center gap-1">
+                    <span className="w-4 border-t-2 border-dashed border-fg" />
+                    nearest level
+                  </span>
+                )}
               </CardDescription>
             </div>
           </CardHeader>
@@ -353,12 +359,6 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
                       stroke="var(--fg)"
                       strokeWidth={1.5}
                       strokeDasharray="4 4"
-                      label={{
-                        value: "≈ " + rating,
-                        position: "insideTop",
-                        fill: "var(--fg)",
-                        fontSize: 11,
-                      }}
                     />
                   )}
                   <Bar

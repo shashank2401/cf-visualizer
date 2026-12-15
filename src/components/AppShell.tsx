@@ -300,16 +300,18 @@ export function AppShell({
             <BrandMark />
           </a>
           <div className="mr-auto min-w-0 truncate text-[13px] text-muted">
-            <span className="hidden lg:inline">
-              {section ? "My Training" : "Explore"}&ensp;/&ensp;
-            </span>
+            {(!section || !training) && (
+              <span className="hidden lg:inline">
+                {section ? "My Training" : "Explore"}&ensp;/&ensp;
+              </span>
+            )}
             {profile ? (
               <span className="font-semibold text-fg">
                 {info?.handle ?? profile}
               </span>
             ) : (
               training && (
-                <span className="hidden xl:inline">
+                <span className="block truncate text-[11px] lg:inline lg:text-[13px]">
                   Training with {training}
                 </span>
               )
@@ -323,7 +325,7 @@ export function AppShell({
               {profile ? (
                 <span className="font-normal text-subtle">&ensp;/&ensp;</span>
               ) : training ? (
-                <span className="hidden font-normal text-subtle xl:inline">
+                <span className="hidden font-normal text-subtle lg:inline">
                   &ensp;/&ensp;
                 </span>
               ) : null}

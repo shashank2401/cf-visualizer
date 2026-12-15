@@ -82,11 +82,11 @@ export function difficultyHex(rating: string): string {
   const n = Number(rating);
   if (!Number.isFinite(n)) return "#71717a";
   if (n < 1200) return "#64748b";
-  if (n < 1400) return "#10b981";
-  if (n < 1600) return "#06b6d4";
+  if (n < 1400) return "#079568";
+  if (n < 1600) return "#0792a8";
   if (n < 1900) return "#3b82f6";
   if (n < 2100) return "#c026d3";
-  if (n < 2400) return "#f59e0b";
+  if (n < 2400) return "#c27606";
   return "#ef4444";
 }
 
