@@ -473,10 +473,16 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
         writerVersion: 1,
       });
 
-      // V1 write succeeds in Stage 1
+      // V1 write succeeds in Stage 1.
+      // Reproduce the production V1 client's prepend-and-slice at capacity.
+      const full = structuredClone(sampleV1);
+      const reviews = Array.from({ length: 500 }, (_, i) => ({
+        at: 1700000000000 - i, ok: true,
+      }));
+      full.notes["1901/A"].reviews = reviews;
       const saveV1 = await put(csrf, trainingVersion, {
         version: 0,
-        document: sampleV1,
+        document: full,
       });
       expect(saveV1.statusCode).toBe(200);
       expect(saveV1.json()).toMatchObject({
@@ -484,6 +490,20 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
         schemaVersion: 1,
         writerVersion: 1,
       });
+
+      const rotated = structuredClone(full);
+      rotated.notes["1901/A"].reviews = [
+        { at: 1700000000001, ok: false }, ...reviews,
+      ].slice(0, 500);
+      const legacySave = await put(csrf, undefined, {
+        version: 1,
+        document: rotated,
+      });
+      expect(legacySave.statusCode).toBe(422);
+      const unchanged = await api.inject({
+        url: "/api/private/workspace/tourist", cookies: { cfi: cookie },
+      });
+      expect(unchanged.json()).toMatchObject({ version: 1, document: full });
 
       // V2 write is rejected cleanly in Stage 1 (409)
       const blockedV2 = await put(csrf, trainingVersion, {

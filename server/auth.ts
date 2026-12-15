@@ -2,6 +2,7 @@ import { github, githubIssuer, githubCallback } from "./github.ts";
 import * as oidc from "openid-client";
 import cookie from "@fastify/cookie";
 import { createHash, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -10,6 +11,7 @@ import { handle } from "./cf.ts";
 import { normalizeZone } from "../src/calendar.ts";
 import {
   ActiveSessionConflictError,
+  MAX_REVIEWS,
   SessionLifecycleError,
   WorkspaceLimitError,
   assertSessionLifecycle,
@@ -501,6 +503,21 @@ export async function auth(
                 409,
                 "Workspace V2 writes are not enabled on this server yet. Reload to save in V1 format.",
               );
+            }
+            // Legacy writers prepend and slice before PUT, so the array still
+            // passes shape validation. Allow note edits and explicit deletion.
+            for (const [id, note] of Object.entries(existingDoc?.notes ?? {})) {
+              const saved = next.notes[id];
+              if (
+                note.reviews?.length === MAX_REVIEWS &&
+                saved &&
+                !isDeepStrictEqual(note.reviews, saved.reviews)
+              ) {
+                throw new UserError(
+                  422,
+                  `This problem has reached the ${MAX_REVIEWS}-review history limit. Existing reviews were preserved.`,
+                );
+              }
             }
             const nextJson = tx.json(next);
             const [usage] =
