@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { modes } from "./modes";
-import { useData } from "./data";
+import { load, useData } from "./data";
 import { drillOptions, type Section } from "./trainingRoutes";
 import { Clock, Identity, privateRequest } from "./Account";
 import {
@@ -231,8 +231,7 @@ export default function Training({
   const sessionWriter = identity.workspaceSchema?.writerVersion;
   // Conservative default: missing or unknown server capability stays Stage 1 (writerVersion = 1).
   const serverWriter: 1 | 2 = user
-    ? snapshot?.writerVersion === 2 &&
-      (sessionWriter === undefined || sessionWriter === 2)
+    ? snapshot?.writerVersion === 2 && sessionWriter === 2
       ? 2
       : 1
     : sessionWriter === 2
@@ -352,6 +351,20 @@ export default function Training({
           ),
         );
       } else {
+        // Guest writes have no server-side PUT fence. Recheck only at the
+        // upgrade boundary in case this tab predates a return to Stage 1.
+        if (currentSchema === 1 && nextSchema === 2) {
+          const latest = await load<typeof identity>(
+            "auth/session",
+            "GET",
+            controller.signal,
+          );
+          if (latest.user || latest.workspaceSchema?.writerVersion !== 2) {
+            throw Error(
+              "Guest V2 upgrades are unavailable. Copy any drafts and reload before saving.",
+            );
+          }
+        }
         const saved = await writeGuestWorkspace({
           handle: h,
           expectedDoc: snapshot.document,

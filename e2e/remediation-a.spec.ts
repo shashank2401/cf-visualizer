@@ -552,3 +552,40 @@ test("RV-01: guest saves without Web Locks preserve storage and the draft", asyn
     localStorage.getItem("cf-work-v2-meta:lockless"),
   ])).toEqual([before, null, null]);
 });
+
+test("RV-04: first guest upgrade rechecks activation and existing V2 stays editable", async ({ page }) => {
+  await routeBuiltAssets(page);
+  await routeMockPublicProfile(page, "gate");
+  await page.goto("/u/gate/practice");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await page.getByRole("button", { name: "Generate session" }).click();
+  const bookmark = page.getByRole("button", { name: "+ Bookmark" });
+  await expect(bookmark).toBeEnabled();
+  await setServerV2Writes(page, "0");
+  await bookmark.click();
+  await expect(page.getByRole("alert")).toContainText("upgrades");
+  const stored = () => page.evaluate(() => localStorage.getItem("cf-work-v2:gate"));
+  expect(await stored()).toBeNull();
+  await setServerV2Writes(page, "1");
+  await bookmark.click();
+  await expect.poll(stored).not.toBeNull();
+  await setServerV2Writes(page, "0");
+  await page.goto("/training/revision");
+  await page.getByLabel("Mistake journal").fill("still editable");
+  await page.getByRole("button", { name: "Save note" }).click();
+  await expect.poll(async () => JSON.parse((await stored())!).notes["1/A"].note)
+    .toBe("still editable");
+});
+
+test("RV-04: a workspace writer alone cannot activate upgrades without a session capability", async ({ page }) => {
+  await routeBuiltAssets(page);
+  await routeMockPublicProfile(page, "partial");
+  await page.route("**/api/auth/session", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    delete json.workspaceSchema;
+    await route.fulfill({ response, json });
+  });
+  await loginAndConfirmHandle(page, randomUUID(), "partial");
+  await expect(page.getByText(/V1 compatibility mode/)).toBeVisible();
+});
