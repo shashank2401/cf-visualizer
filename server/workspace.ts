@@ -117,6 +117,8 @@ const assignmentV1 = z
   })
   .strict();
 
+export const MAX_REFLECTION_LENGTH = 500;
+
 const assignmentV2 = z
   .object({
     p: saved,
@@ -129,7 +131,7 @@ const assignmentV2 = z
     recordedAt: time.optional(),
     solveMinutes: z.int().min(0).max(600).optional(),
     mistake: z.string().max(80).optional(),
-    reflection: z.string().max(500).optional(),
+    reflection: z.string().max(MAX_REFLECTION_LENGTH).optional(),
     publicAcAt: time.optional(),
     dismissedAcAt: time.optional(),
     enqueuedKind: z.enum(["revision", "retry", "none"]).optional(),
@@ -593,6 +595,7 @@ export function buildPracticeSignals(
   const attempted = new Set<string>();
   const stuckCandidates = new Map<string, number>();
   const seenSessionEventIds = new Set<string>();
+  const countedSessionMistakes = new Map<string, string>();
   const exposureById = new Map<
     string,
     { id: string; ageDays: number; open: boolean; stuck: boolean; at: number }
@@ -626,12 +629,16 @@ export function buildPracticeSignals(
         open.add(pid);
       }
 
-      if (
-        cls === "stuck" ||
+      // Separate exposure from actual attempt evidence (RV-12):
+      // abandoning or skipping untouched items must not mark them as attempted.
+      const hasAttemptEvidence =
         itemCompleted ||
-        (s.state !== "Planned" && cls !== "skipped") ||
-        item.feedback
-      ) {
+        cls === "stuck" ||
+        Boolean(item.feedback) ||
+        (typeof item.solveMinutes === "number" && item.solveMinutes > 0) ||
+        Boolean(item.mistake && item.mistake !== "Unclassified") ||
+        Boolean(item.reflection && item.reflection.trim().length > 0);
+      if (hasAttemptEvidence) {
         attempted.add(pid);
       }
 
@@ -689,14 +696,19 @@ export function buildPracticeSignals(
       }
 
       // Count classified session mistakes once using real event timestamp
+      const trimmedMistake = item.mistake?.trim();
       if (
-        item.mistake &&
-        item.mistake !== "Unclassified" &&
-        item.mistake !== "Other" &&
+        trimmedMistake &&
+        trimmedMistake !== "Unclassified" &&
+        trimmedMistake !== "Other" &&
         nowMs - itemTime >= 0 &&
         nowMs - itemTime <= thirtyDaysMs
       ) {
-        mistakeCounts[item.mistake] = (mistakeCounts[item.mistake] ?? 0) + 1;
+        mistakeCounts[trimmedMistake] =
+          (mistakeCounts[trimmedMistake] ?? 0) + 1;
+        if (item.eventId) {
+          countedSessionMistakes.set(item.eventId, trimmedMistake);
+        }
       }
     }
   }
@@ -752,9 +764,16 @@ export function buildPracticeSignals(
       });
     }
 
-    // Deduplicate linked reflections: if this note came from a surviving session
-    // event already counted above, do not double-count the same mistake.
-    if (!linkedToSurvivingSession) {
+    // Deduplicate only genuinely duplicated mistake contributions (RV-10):
+    // skip only if the originating surviving session event already contributed
+    // this exact mistake category.
+    const trimmedNoteMistake = n.mistake?.trim();
+    const duplicatedFromSession =
+      Boolean(n.sourceEventId) &&
+      Boolean(trimmedNoteMistake) &&
+      countedSessionMistakes.get(n.sourceEventId!) === trimmedNoteMistake;
+
+    if (!duplicatedFromSession) {
       // Never date legacy notes by `due`; only use explicit `mistakeAt` or review timestamp.
       const latestReviewAt = reviews.reduce((max, r) => Math.max(max, r.at), 0);
       const observedAt = n.mistakeAt ?? latestReviewAt;
@@ -762,11 +781,12 @@ export function buildPracticeSignals(
         observedAt > 0 &&
         nowMs - observedAt >= 0 &&
         nowMs - observedAt <= thirtyDaysMs &&
-        n.mistake &&
-        n.mistake !== "Unclassified" &&
-        n.mistake !== "Other"
+        trimmedNoteMistake &&
+        trimmedNoteMistake !== "Unclassified" &&
+        trimmedNoteMistake !== "Other"
       ) {
-        mistakeCounts[n.mistake] = (mistakeCounts[n.mistake] ?? 0) + 1;
+        mistakeCounts[trimmedNoteMistake] =
+          (mistakeCounts[trimmedNoteMistake] ?? 0) + 1;
       }
     }
   }

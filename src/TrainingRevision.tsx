@@ -42,16 +42,17 @@ function kindBadge(note: WorkspaceNote): {
 
 function reviewGradeLabel(r: WorkspaceReview): {
   label: string;
-  variant: "positive" | "warning" | "negative";
+  variant: "positive" | "warning" | "negative" | "outline";
 } {
   if (r.grade === "easy") return { label: "Easy", variant: "positive" };
   if (r.grade === "good") return { label: "Good", variant: "positive" };
   if (r.grade === "hard") return { label: "Hard (assisted)", variant: "warning" };
   if (r.grade === "forgot") return { label: "Forgot", variant: "negative" };
   if (!r.ok) return { label: "Missed", variant: "negative" };
-  return r.assisted
-    ? { label: "Success (assisted)", variant: "warning" }
-    : { label: "Success", variant: "positive" };
+  if (r.assisted === true)
+    return { label: "Success (assisted)", variant: "warning" };
+  if (r.assisted === false) return { label: "Success", variant: "positive" };
+  return { label: "Success (legacy)", variant: "outline" };
 }
 
 export function RevisionCard({

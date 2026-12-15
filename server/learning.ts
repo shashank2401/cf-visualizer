@@ -1,5 +1,6 @@
 import {
   MAX_NOTES,
+  MAX_REFLECTION_LENGTH,
   MAX_REVIEWS,
   MergeLimitError,
   SessionLifecycleError,
@@ -345,9 +346,13 @@ export function recordAssignmentOutcome(
           input.mistake !== undefined ? input.mistake : item.mistake;
         if (mistake !== undefined && mistake.length > 0) next.mistake = mistake;
         const reflection =
-          input.reflection !== undefined
-            ? input.reflection.slice(0, 600)
-            : item.reflection;
+          input.reflection !== undefined ? input.reflection : item.reflection;
+        if (reflection !== undefined && reflection.length > MAX_REFLECTION_LENGTH) {
+          throw new WorkspaceLimitError(
+            `Takeaway must be at most ${MAX_REFLECTION_LENGTH} characters (currently ${reflection.length}).`,
+            "REFLECTION_LIMIT",
+          );
+        }
         if (reflection !== undefined && reflection.length > 0) {
           next.reflection = reflection;
         }
@@ -382,6 +387,15 @@ export function patchAssignmentMeta(
   >,
 ): WorkspaceV2 {
   assertMutableSession(doc, sessionId, false);
+  if (
+    patch.reflection !== undefined &&
+    patch.reflection.length > MAX_REFLECTION_LENGTH
+  ) {
+    throw new WorkspaceLimitError(
+      `Takeaway must be at most ${MAX_REFLECTION_LENGTH} characters (currently ${patch.reflection.length}).`,
+      "REFLECTION_LIMIT",
+    );
+  }
   const base = asV2(doc);
   return {
     ...base,
@@ -398,8 +412,7 @@ export function patchAssignmentMeta(
             else delete next.mistake;
           }
           if (patch.reflection !== undefined) {
-            const trimmed = patch.reflection.slice(0, 600);
-            if (trimmed) next.reflection = trimmed;
+            if (patch.reflection) next.reflection = patch.reflection;
             else delete next.reflection;
           }
           if (patch.solveMinutes !== undefined) {
@@ -617,18 +630,60 @@ export function finishSessionWithWrapUp(
       else delete item.mistake;
     }
     if (override?.reflection !== undefined) {
-      const trimmed = override.reflection.slice(0, 600);
-      if (trimmed) item.reflection = trimmed;
+      if (override.reflection.length > MAX_REFLECTION_LENGTH) {
+        throw new WorkspaceLimitError(
+          `Takeaway for ${problemId(item.p)} must be at most ${MAX_REFLECTION_LENGTH} characters (currently ${override.reflection.length}).`,
+          "REFLECTION_LIMIT",
+        );
+      }
+      if (override.reflection) item.reflection = override.reflection;
       else delete item.reflection;
     }
 
     const enqueue = override ? override.enqueue : def.kind;
     item.enqueuedKind = enqueue;
 
-    if (enqueue === "none") return item;
-
     const pid = problemId(item.p);
     const existing = nextNotes[pid] as WorkspaceNote | undefined;
+    const itemCompleted = isAssignmentCompleted(item);
+
+    // RV-09: Resolve an existing retry reminder when the problem is subsequently
+    // solved, even if no new revision is scheduled (enqueue === "none").
+    if (enqueue === "none") {
+      if (existing && itemCompleted) {
+        const norm = normalizeNote(existing);
+        const reflection = item.reflection?.trim() ?? "";
+        const existingText = existing.note.trim();
+        let mergedNote = existing.note;
+        if (reflection) {
+          if (!existingText) mergedNote = reflection;
+          else if (!existingText.includes(reflection)) {
+            mergedNote = `${existingText}\n${reflection}`.slice(0, 4000);
+          }
+        }
+        if (norm.kind === "retry") {
+          nextNotes[pid] = {
+            ...existing,
+            note: mergedNote,
+            kind: "bookmark",
+            state: "active",
+            due: 0,
+            intervalDays: 0,
+            everCompleted: true,
+            updatedAt: nowMs,
+          };
+        } else if (!norm.everCompleted || mergedNote !== existing.note) {
+          nextNotes[pid] = {
+            ...existing,
+            note: mergedNote,
+            everCompleted: true,
+            updatedAt: nowMs,
+          };
+        }
+      }
+      return item;
+    }
+
     if (!existing && Object.keys(nextNotes).length >= MAX_NOTES) {
       throw new MergeLimitError(
         `Cannot queue ${pid}: workspace reached the ${MAX_NOTES}-problem limit. Remove unused bookmarks or notes first.`,
@@ -645,7 +700,6 @@ export function finishSessionWithWrapUp(
             : 3;
 
     const norm = existing ? normalizeNote(existing) : undefined;
-    const itemCompleted = isAssignmentCompleted(item);
     const cls = classifyAssignment(item);
     const eventTime = item.recordedAt ?? item.done ?? nowMs;
     const eventId = item.eventId ?? makeEventId(target.id, i, nowMs);
@@ -662,12 +716,17 @@ export function finishSessionWithWrapUp(
       }
     }
 
-    const mistake = isClassifiedMistake(item.mistake)
-      ? item.mistake
+    const itemHasMistake = isClassifiedMistake(item.mistake);
+    const mistake = itemHasMistake
+      ? item.mistake!
       : (existing?.mistake ?? "Unclassified");
-    const mistakeAt = isClassifiedMistake(item.mistake)
-      ? eventTime
-      : existing?.mistakeAt;
+    const mistakeAt = itemHasMistake ? eventTime : existing?.mistakeAt;
+    // RV-10: Only associate sourceEventId when this session event actually
+    // supplies the note's mistake contribution; never relink an existing
+    // independent note to an unclassified session event.
+    const nextSourceEventId = itemHasMistake
+      ? eventId
+      : existing?.sourceEventId;
 
     const nextNote: WorkspaceNote = {
       p: item.p,
@@ -681,14 +740,14 @@ export function finishSessionWithWrapUp(
       due: nowMs + delayDays * DAY_MS,
       kind: enqueue,
       state: "active",
-      ease: existing
-        ? Math.min(norm!.ease, def.ease)
-        : def.ease,
+      ease: existing ? Math.min(norm!.ease, def.ease) : def.ease,
       intervalDays: delayDays,
       lapses: norm?.lapses ?? 0,
       everCompleted: Boolean(norm?.everCompleted || itemCompleted),
       createdAt: existing?.createdAt ?? nowMs,
-      sourceEventId: eventId,
+      ...(nextSourceEventId !== undefined
+        ? { sourceEventId: nextSourceEventId }
+        : {}),
       ...(mistakeAt !== undefined ? { mistakeAt } : {}),
       ...(existing?.reviews ? { reviews: existing.reviews } : {}),
     };
@@ -909,10 +968,11 @@ export function applyReview(
   };
 
   // Promote bookmarks or successful retries into active revision;
-  // failed retry stays a retry reminder; failed revision stays revision while preserving everCompleted.
+  // failed retry stays a retry reminder; failed revision (or previously completed bookmark)
+  // stays revision while preserving everCompleted.
   let nextKind: NoteKind = norm.kind;
   if (norm.kind === "bookmark") {
-    nextKind = sched.ok ? "revision" : "retry";
+    nextKind = sched.ok || norm.everCompleted ? "revision" : "retry";
   } else if (norm.kind === "retry" && sched.ok) {
     nextKind = "revision";
   } else if (norm.kind === "legacy") {
@@ -1172,16 +1232,123 @@ export function applyV1Review(
   });
 }
 
+export type ReviewClass =
+  | "forgot"
+  | "assisted"
+  | "independent"
+  | "unknown_legacy";
+
+/**
+ * Classifies a review entry without fabricating independence for V1 binary
+ * `{ at, ok: true }` records where both `grade` and `assisted` are absent (RV-06).
+ */
+export function classifyReview(r: WorkspaceReview): ReviewClass {
+  if (r.grade === "forgot" || !r.ok) return "forgot";
+  if (r.grade === "hard" || r.assisted === true) return "assisted";
+  if (
+    r.grade === "good" ||
+    r.grade === "easy" ||
+    (r.ok && r.assisted === false)
+  ) {
+    return "independent";
+  }
+  return "unknown_legacy";
+}
+
 export function canGraduateMastered(note: WorkspaceNote): boolean {
   const norm = normalizeNote(note);
   if (norm.state !== "active") return false;
   if (norm.kind === "bookmark" || norm.kind === "retry") return false;
   if (note.stage < 4 || norm.intervalDays < 30) return false;
-  const latest = (note.reviews ?? [])[0] as WorkspaceReview | undefined;
-  if (!latest) return false;
-  if (latest.grade === "good" || latest.grade === "easy") return true;
-  if (latest.grade === undefined && latest.ok && !latest.assisted) return true;
-  return false;
+  const reviews = (note.reviews ?? []) as WorkspaceReview[];
+  const latest = reviews[0];
+  if (!latest || classifyReview(latest) !== "independent") return false;
+  // Require 4 affirmative independent recalls since any lapse or unverified
+  // legacy binary review so unverified legacy stages never qualify for mastery.
+  let independentStreak = 0;
+  for (const r of reviews) {
+    const cls = classifyReview(r);
+    if (cls === "independent") independentStreak += 1;
+    else if (cls === "assisted") continue;
+    else break;
+  }
+  return independentStreak >= 4;
+}
+
+/**
+ * Updates V2 note metadata cleanly while preserving mistake deduplication (RV-10):
+ * - If correcting the mistake category of a note linked to a surviving session
+ *   event that recorded that same mistake, updates the authoritative session
+ *   event in place so the single mistake reflects the new category.
+ * - If classifying a note whose linked session event was unclassified (or had a
+ *   different category), detaches `sourceEventId` so the independently recorded
+ *   mistake is not suppressed.
+ */
+export function updateNoteMeta(
+  doc: Workspace,
+  pid: string,
+  patch: { note?: string; mistake?: string; assisted?: boolean },
+  nowMs: number,
+): WorkspaceV2 {
+  const base = asV2(doc);
+  const cur = base.notes[pid] as WorkspaceNote | undefined;
+  if (!cur) return base;
+
+  const mistakeChanged =
+    patch.mistake !== undefined && patch.mistake !== cur.mistake;
+  const nextMistake =
+    patch.mistake !== undefined ? patch.mistake : cur.mistake;
+  const nextClassified = isClassifiedMistake(nextMistake);
+
+  let nextSessions = base.sessions;
+  let nextSourceEventId = cur.sourceEventId;
+
+  if (mistakeChanged && cur.sourceEventId) {
+    let syncedOrigin = false;
+    nextSessions = base.sessions.map((s) => {
+      let changedInSession = false;
+      const items = s.items.map((raw) => {
+        const item = raw as WorkspaceAssignment;
+        if (item.eventId !== cur.sourceEventId) return raw;
+        if (
+          isClassifiedMistake(item.mistake) &&
+          item.mistake.trim() === cur.mistake.trim()
+        ) {
+          syncedOrigin = true;
+          changedInSession = true;
+          const nextItem: WorkspaceAssignment = { ...item };
+          if (nextClassified) nextItem.mistake = nextMistake;
+          else delete nextItem.mistake;
+          return nextItem;
+        }
+        return raw;
+      });
+      return changedInSession ? { ...s, items } : s;
+    });
+    if (!syncedOrigin || !nextClassified) {
+      nextSourceEventId = undefined;
+    }
+  }
+
+  const updated: WorkspaceNote = {
+    ...cur,
+    ...(patch.note !== undefined ? { note: patch.note } : {}),
+    ...(patch.mistake !== undefined ? { mistake: patch.mistake } : {}),
+    ...(patch.assisted !== undefined ? { assisted: patch.assisted } : {}),
+    ...(mistakeChanged && nextClassified ? { mistakeAt: nowMs } : {}),
+    updatedAt: nowMs,
+  };
+  if (nextSourceEventId !== undefined) {
+    updated.sourceEventId = nextSourceEventId;
+  } else {
+    delete updated.sourceEventId;
+  }
+
+  return {
+    ...base,
+    sessions: nextSessions,
+    notes: { ...base.notes, [pid]: updated },
+  };
 }
 
 export function retireAsMastered(
@@ -1423,31 +1590,41 @@ export function computeMistakeIntelligence(
   };
 
   const events: MistakeEvent[] = [];
-  const seenEventIds = new Set<string>();
+  const countedSessionMistakes = new Map<string, string>();
   let undatedLegacyCount = 0;
 
   for (const s of doc.sessions) {
     const fallbackTime = s.ended ?? s.started ?? s.created;
     for (const rawItem of s.items) {
       const item = rawItem as WorkspaceAssignment;
-      if (item.eventId) seenEventIds.add(item.eventId);
       if (!isClassifiedMistake(item.mistake)) continue;
       const at = item.recordedAt ?? item.done ?? fallbackTime;
       if (!at || at > nowMs) continue;
+      const category = item.mistake.trim();
       events.push({
-        category: item.mistake.trim(),
+        category,
         at,
         tags: [...new Set(item.p.tags.filter(Boolean))],
         pid: problemId(item.p),
       });
+      if (item.eventId) {
+        countedSessionMistakes.set(item.eventId, category);
+      }
     }
   }
 
   for (const [pid, rawNote] of Object.entries(doc.notes)) {
     const n = rawNote as WorkspaceNote;
     if (!isClassifiedMistake(n.mistake)) continue;
-    // Skip if already counted via its originating surviving session event
-    if (n.sourceEventId && seenEventIds.has(n.sourceEventId)) continue;
+    const category = n.mistake.trim();
+    // RV-10: Skip only if the originating surviving session event already
+    // contributed this exact mistake category.
+    if (
+      n.sourceEventId &&
+      countedSessionMistakes.get(n.sourceEventId) === category
+    ) {
+      continue;
+    }
     const reviews = (n.reviews ?? []) as WorkspaceReview[];
     const latestReviewAt = reviews.reduce((max, r) => Math.max(max, r.at), 0);
     const observedAt = n.mistakeAt ?? latestReviewAt;
@@ -1456,7 +1633,7 @@ export function computeMistakeIntelligence(
       continue;
     }
     events.push({
-      category: n.mistake.trim(),
+      category,
       at: observedAt,
       tags: [...new Set(n.p.tags.filter(Boolean))],
       pid,
@@ -1626,10 +1803,12 @@ export type TrainingProgress = {
   };
   revision: {
     reviews30d: number;
+    knownRecall30d: number;
     independentRecall30d: number;
     assistedRecall30d: number;
     forgot30d: number;
-    /** Independent recall rate over last 30d reviews. Null if < 3 reviews in 30d. */
+    unknownLegacyRecall30d: number;
+    /** Independent recall rate over known-grade 30d reviews only (excludes unknown legacy binary reviews). Null if < 3 known reviews in 30d. */
     recallRate30d: number | null;
     dueRevisions: number;
     dueRetries: number;
@@ -1776,6 +1955,7 @@ export function computeTrainingProgress(
   let independentRecall30d = 0;
   let assistedRecall30d = 0;
   let forgot30d = 0;
+  let unknownLegacyRecall30d = 0;
 
   for (const rawNote of Object.values(doc.notes)) {
     const n = rawNote as WorkspaceNote;
@@ -1784,16 +1964,22 @@ export function computeTrainingProgress(
       if (day(r.at / 1000) >= weekStartDay) recent7d.reviews += 1;
       if (r.at >= recentStart) {
         reviews30d += 1;
-        if (r.grade === "forgot" || !r.ok) {
+        const revClass = classifyReview(r);
+        if (revClass === "forgot") {
           forgot30d += 1;
-        } else if (r.grade === "hard" || r.assisted) {
+        } else if (revClass === "assisted") {
           assistedRecall30d += 1;
-        } else {
+        } else if (revClass === "independent") {
           independentRecall30d += 1;
+        } else {
+          unknownLegacyRecall30d += 1;
         }
       }
     }
   }
+
+  const knownRecall30d =
+    independentRecall30d + assistedRecall30d + forgot30d;
 
   const queue = partitionRevisionQueue(doc, nowMs);
 
@@ -1814,11 +2000,13 @@ export function computeTrainingProgress(
     },
     revision: {
       reviews30d,
+      knownRecall30d,
       independentRecall30d,
       assistedRecall30d,
       forgot30d,
+      unknownLegacyRecall30d,
       recallRate30d:
-        reviews30d >= 3 ? independentRecall30d / reviews30d : null,
+        knownRecall30d >= 3 ? independentRecall30d / knownRecall30d : null,
       dueRevisions: queue.counts.dueRevisions,
       dueRetries: queue.counts.dueRetries,
       bookmarks: queue.counts.bookmarks,

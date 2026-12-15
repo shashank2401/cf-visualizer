@@ -522,10 +522,17 @@ export function ProgressPanel({
               {pct(progress.revision.recallRate30d)}
             </div>
             <p className="text-[11px] text-muted">
-              {progress.revision.reviews30d >= 3
+              {progress.revision.knownRecall30d >= 3
                 ? `${progress.revision.independentRecall30d} independent · ${progress.revision.assistedRecall30d} hard · ${progress.revision.forgot30d} forgot`
-                : `${progress.revision.reviews30d} review${progress.revision.reviews30d === 1 ? "" : "s"} in 30d (need 3+)`}
+                : `${progress.revision.knownRecall30d} review${progress.revision.knownRecall30d === 1 ? "" : "s"} in 30d (need 3+)`}
             </p>
+            {progress.revision.unknownLegacyRecall30d > 0 && (
+              <p className="text-[11px] text-subtle">
+                {progress.revision.unknownLegacyRecall30d} legacy binary review
+                {progress.revision.unknownLegacyRecall30d === 1 ? "" : "s"}{" "}
+                (unknown assistance) excluded
+              </p>
+            )}
             <p className="text-[11px] text-subtle">
               {progress.revision.mastered} retired as mastered ·{" "}
               {progress.revision.dueRetries} retry due

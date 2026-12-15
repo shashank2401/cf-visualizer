@@ -12,6 +12,7 @@ import {
   applyV1Review,
   canGraduateMastered,
   canStartSession,
+  classifyReview,
   clearAssignmentOutcome,
   clearV1Assignment,
   computeMistakeIntelligence,
@@ -23,6 +24,7 @@ import {
   finishSessionWithWrapUp,
   finishV1Session,
   partitionRevisionQueue,
+  patchAssignmentMeta,
   patchV1AssignmentFeedback,
   postponeNote,
   postponeV1Note,
@@ -32,10 +34,14 @@ import {
   retireAsMastered,
   startSession,
   startV1Session,
+  updateNoteMeta,
   updateV1NoteMeta,
 } from "../server/learning.ts";
 import {
+  MAX_NOTES,
+  MAX_REFLECTION_LENGTH,
   MAX_REVIEWS,
+  MergeLimitError,
   SessionLifecycleError,
   WorkspaceLimitError,
   buildPracticeSignals,
@@ -1205,5 +1211,630 @@ describe("Checkpoint A regressions (RV-02, RV-03, RV-05)", () => {
     expect(() => abandonV1Session(v1Done, S1, T0 + 3000)).toThrow(
       SessionLifecycleError,
     );
+  });
+});
+
+describe("Checkpoint B regressions (RV-06, RV-08, RV-09, RV-10, RV-12, RV-16)", () => {
+  it("RV-06: keeps legacy binary reviews distinct from independent recall and requires affirmative independent streak for mastery", () => {
+    expect(classifyReview({ at: T0, ok: true })).toBe("unknown_legacy");
+    expect(classifyReview({ at: T0, ok: false })).toBe("forgot");
+    expect(classifyReview({ at: T0, ok: true, grade: "hard", assisted: true })).toBe(
+      "assisted",
+    );
+    expect(classifyReview({ at: T0, ok: true, grade: "good", assisted: false })).toBe(
+      "independent",
+    );
+    expect(classifyReview({ at: T0, ok: true, grade: "easy" })).toBe("independent");
+
+    // 1. Binary-only legacy history: stage 5 with 5 legacy {ok:true} reviews cannot graduate
+    // and is reported under unknownLegacyRecall30d with recallRate30d === undefined
+    const legacyDoc: WorkspaceV1 = {
+      notes: {
+        "1900/A": {
+          p: mkProblem(1900, "A"),
+          note: "Legacy solved",
+          mistake: "Edge case",
+          assisted: false,
+          stage: 5,
+          due: T0 + DAY_MS,
+          reviews: Array.from({ length: 5 }, (_, i) => ({
+            at: T0 - (i + 1) * DAY_MS,
+            ok: true,
+          })),
+        },
+      },
+      sessions: [],
+    };
+    expect(canGraduateMastered(legacyDoc.notes["1900/A"])).toBe(false);
+    const legacyProg = computeTrainingProgress(legacyDoc, T0, "UTC");
+    expect(legacyProg.revision.reviews30d).toBe(5);
+    expect(legacyProg.revision.knownRecall30d).toBe(0);
+    expect(legacyProg.revision.unknownLegacyRecall30d).toBe(5);
+    expect(legacyProg.revision.recallRate30d).toBeNull();
+
+    // 2. Mixed: legacy stage 5 + 1 good review still cannot graduate; needs 4 affirmative independent reviews
+    let mixedDoc: Workspace = legacyDoc;
+    for (let i = 1; i <= 3; i++) {
+      mixedDoc = applyReview(mixedDoc, "1900/A", "good", T0 + i * DAY_MS);
+      expect(canGraduateMastered(mixedDoc.notes["1900/A"])).toBe(false);
+    }
+    mixedDoc = applyReview(mixedDoc, "1900/A", "good", T0 + 4 * DAY_MS);
+    expect(canGraduateMastered(mixedDoc.notes["1900/A"])).toBe(true);
+
+    // 3. All-Hard (assisted) history cannot graduate and counts in knownRecall30d as 0% independent
+    const hardDoc: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {
+        "1900/B": {
+          p: mkProblem(1900, "B"),
+          note: "Assisted",
+          mistake: "Other",
+          assisted: true,
+          stage: 4,
+          due: T0 + DAY_MS,
+          kind: "revision",
+          state: "active",
+          ease: 2.0,
+          intervalDays: 10,
+          lapses: 0,
+          everCompleted: true,
+          reviews: Array.from({ length: 4 }, (_, i) => ({
+            id: `h-${i}`,
+            at: T0 - (i + 1) * DAY_MS,
+            ok: true,
+            grade: "hard" as const,
+            assisted: true,
+          })),
+        },
+      },
+      sessions: [],
+    };
+    expect(canGraduateMastered(hardDoc.notes["1900/B"])).toBe(false);
+    const hardProg = computeTrainingProgress(hardDoc, T0, "UTC");
+    expect(hardProg.revision.knownRecall30d).toBe(4);
+    expect(hardProg.revision.independentRecall30d).toBe(0);
+    expect(hardProg.revision.recallRate30d).toBe(0);
+
+    // 4. Minimum denominator: 2 known reviews + 3 legacy reviews => knownRecall30d = 2 (<3) => null
+    const minDenomDoc: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {
+        "1900/C": {
+          p: mkProblem(1900, "C"),
+          note: "Mixed",
+          mistake: "Other",
+          assisted: false,
+          stage: 3,
+          due: T0 + DAY_MS,
+          kind: "revision",
+          state: "active",
+          reviews: [
+            { at: T0 - 1 * DAY_MS, ok: true, grade: "good", assisted: false },
+            { at: T0 - 2 * DAY_MS, ok: true, grade: "good", assisted: false },
+            { at: T0 - 3 * DAY_MS, ok: true },
+            { at: T0 - 4 * DAY_MS, ok: true },
+            { at: T0 - 5 * DAY_MS, ok: true },
+          ],
+        },
+      },
+      sessions: [],
+    };
+    const minProg = computeTrainingProgress(minDenomDoc, T0, "UTC");
+    expect(minProg.revision.knownRecall30d).toBe(2);
+    expect(minProg.revision.unknownLegacyRecall30d).toBe(3);
+    expect(minProg.revision.recallRate30d).toBeNull();
+  });
+
+  it("RV-08: enforces MAX_REFLECTION_LENGTH (500) cleanly and rejects 501+ without mutating", () => {
+    const active = startSession(makePlannedDoc(), S1, T0 + 1000);
+    const ok500 = "x".repeat(MAX_REFLECTION_LENGTH);
+    const tooLong501 = "x".repeat(MAX_REFLECTION_LENGTH + 1);
+    const tooLong600 = "x".repeat(600);
+
+    // 500 chars succeeds everywhere and passes Zod schema
+    let d = recordAssignmentOutcome(
+      active,
+      S1,
+      0,
+      { outcome: "solved_independent", reflection: ok500 },
+      T0 + 2000,
+    );
+    expect(d.sessions[0].items[0].reflection).toHaveLength(MAX_REFLECTION_LENGTH);
+    expect(workspace.safeParse(d).success).toBe(true);
+
+    d = patchAssignmentMeta(d, S1, 0, { reflection: ok500 });
+    expect(d.sessions[0].items[0].reflection).toHaveLength(MAX_REFLECTION_LENGTH);
+
+    // 501 and 600 chars throw WorkspaceLimitError before mutating
+    const snap = JSON.stringify(d);
+    expect(() =>
+      recordAssignmentOutcome(
+        d,
+        S1,
+        1,
+        { outcome: "solved_independent", reflection: tooLong501 },
+        T0 + 3000,
+      ),
+    ).toThrow(WorkspaceLimitError);
+    expect(() =>
+      patchAssignmentMeta(d, S1, 0, { reflection: tooLong600 }),
+    ).toThrow(WorkspaceLimitError);
+    expect(() =>
+      finishSessionWithWrapUp(
+        d,
+        S1,
+        [{ index: 0, reflection: tooLong501, enqueue: "none" }],
+        T0 + 4000,
+      ),
+    ).toThrow(WorkspaceLimitError);
+    expect(JSON.stringify(d)).toBe(snap);
+  });
+
+  it("RV-09: resolves existing retry reminders upon later completion even when enqueue is none", () => {
+    // Session 1: stuck on 1900/B -> queued as retry due +2d
+    let doc = startSession(makePlannedDoc(), S1, T0);
+    doc = recordAssignmentOutcome(
+      doc,
+      S1,
+      1,
+      { outcome: "attempted_stuck", mistake: "Missed observation" },
+      T0 + 1000,
+    );
+    doc = finishSessionWithWrapUp(
+      doc,
+      S1,
+      [{ index: 1, enqueue: "retry", delayDays: 2, reflection: "Check parity" }],
+      T0 + 2000,
+    );
+    expect(doc.notes["1900/B"].kind).toBe("retry");
+    expect(doc.notes["1900/B"].everCompleted).toBe(false);
+    expect(doc.notes["1900/B"].due).toBeGreaterThan(0);
+
+    // Seed a prior review on the retry note so we verify review history preservation
+    doc = {
+      ...doc,
+      notes: {
+        ...doc.notes,
+        "1900/B": {
+          ...doc.notes["1900/B"],
+          note: "My invariant note",
+          reviews: [{ id: "r-prior", at: T0 + 3000, ok: false, grade: "forgot" }],
+        },
+      },
+    };
+
+    // Session 2: same problem solved independently -> enqueue "none"
+    const sRetryId = "00000000-0000-4000-8000-000000000099";
+    doc = {
+      ...doc,
+      sessions: [
+        {
+          id: sRetryId,
+          state: "Planned",
+          created: T0 + DAY_MS,
+          settings: { ...baseSettings, mode: "Retry", count: 1 },
+          items: [{ p: mkProblem(1900, "B", 1400, ["dp"]), role: "Retry" }],
+        },
+        ...doc.sessions,
+      ],
+    };
+    doc = startSession(doc, sRetryId, T0 + DAY_MS + 1000);
+    doc = recordAssignmentOutcome(
+      doc,
+      sRetryId,
+      0,
+      { outcome: "solved_independent", feedback: "Right" },
+      T0 + DAY_MS + 5000,
+    );
+    doc = finishSessionWithWrapUp(
+      doc,
+      sRetryId,
+      [{ index: 0, enqueue: "none", reflection: "Clean greedy proof" }],
+      T0 + DAY_MS + 6000,
+    );
+
+    const resolved = doc.notes["1900/B"];
+    expect(resolved.kind).toBe("bookmark");
+    expect(resolved.state).toBe("active");
+    expect(resolved.due).toBe(0);
+    expect(resolved.intervalDays).toBe(0);
+    expect(resolved.everCompleted).toBe(true);
+    expect(resolved.note).toContain("My invariant note");
+    expect(resolved.note).toContain("Clean greedy proof");
+    expect(resolved.reviews).toHaveLength(1);
+    expect(resolved.reviews![0].id).toBe("r-prior");
+
+    // 3 days later: 0 due retries in Revision & Today
+    const queue = partitionRevisionQueue(doc, T0 + 4 * DAY_MS);
+    expect(queue.counts.dueRetries).toBe(0);
+    expect(queue.counts.dueRevisions).toBe(0);
+    expect(queue.counts.retryReminders).toBe(0);
+    expect(queue.bookmarks.map((n) => n.id)).toContain("1900/B");
+
+    // Subsequent lapse on this resolved bookmark transitions to revision (not retry) and keeps everCompleted
+    const lapsed = applyReview(doc, "1900/B", "forgot", T0 + 5 * DAY_MS);
+    expect(lapsed.notes["1900/B"].kind).toBe("revision");
+    expect(lapsed.notes["1900/B"].everCompleted).toBe(true);
+
+    // Even if both sessions are deleted, buildPracticeSignals still treats 1900/B as completed (not retry)
+    const afterDelete: Workspace = { ...doc, sessions: [] };
+    const sig = buildPracticeSignals(afterDelete, T0 + 5 * DAY_MS);
+    expect(sig.exclusions.completedIds).toContain("1900/B");
+    expect(
+      (sig.feedbackProfile.stuckItems ?? []).map((r) => r.id),
+    ).not.toContain("1900/B");
+
+    // Assisted opt-out (enqueue: "none" on solved_hint) also resolves an existing retry note
+    let assistedDoc = startSession(makePlannedDoc(), S1, T0);
+    assistedDoc = recordAssignmentOutcome(
+      assistedDoc,
+      S1,
+      0,
+      { outcome: "attempted_stuck" },
+      T0 + 1000,
+    );
+    assistedDoc = finishSessionWithWrapUp(
+      assistedDoc,
+      S1,
+      [{ index: 0, enqueue: "retry", delayDays: 2 }],
+      T0 + 2000,
+    );
+    const sAssist = "00000000-0000-4000-8000-000000000098";
+    assistedDoc = {
+      ...assistedDoc,
+      sessions: [
+        {
+          id: sAssist,
+          state: "Planned",
+          created: T0 + DAY_MS,
+          settings: baseSettings,
+          items: [{ p: mkProblem(1900, "A", 1200, ["greedy"]), role: "Retry" }],
+        },
+        ...assistedDoc.sessions,
+      ],
+    };
+    assistedDoc = startSession(assistedDoc, sAssist, T0 + DAY_MS + 100);
+    assistedDoc = recordAssignmentOutcome(
+      assistedDoc,
+      sAssist,
+      0,
+      { outcome: "solved_hint" },
+      T0 + DAY_MS + 200,
+    );
+    assistedDoc = finishSessionWithWrapUp(
+      assistedDoc,
+      sAssist,
+      [{ index: 0, enqueue: "none" }],
+      T0 + DAY_MS + 300,
+    );
+    expect(assistedDoc.notes["1900/A"].kind).toBe("bookmark");
+    expect(assistedDoc.notes["1900/A"].everCompleted).toBe(true);
+    expect(assistedDoc.notes["1900/A"].due).toBe(0);
+  });
+
+  it("RV-10: counts independently classified mistakes and avoids false deduplication while keeping linked copies at 1", () => {
+    // 1. Stuck without mistake in session -> wrap up queues retry -> user later classifies note as "Math / formula"
+    let doc = startSession(makePlannedDoc(), S1, T0);
+    doc = recordAssignmentOutcome(
+      doc,
+      S1,
+      0,
+      { outcome: "attempted_stuck" },
+      T0 + 1000,
+    );
+    doc = finishSessionWithWrapUp(
+      doc,
+      S1,
+      [{ index: 0, enqueue: "retry", delayDays: 2 }],
+      T0 + 2000,
+    );
+    // Unclassified session item must NOT attach sourceEventId
+    expect(doc.notes["1900/A"].sourceEventId).toBeUndefined();
+
+    // User later classifies the note mistake
+    doc = updateNoteMeta(
+      doc,
+      "1900/A",
+      { mistake: "Math / formula" },
+      T0 + 3000,
+    );
+    expect(doc.notes["1900/A"].mistake).toBe("Math / formula");
+
+    const m1 = computeMistakeIntelligence(doc, T0 + 4000);
+    expect(m1.totalClassifiedAll).toBe(1);
+    expect(m1.byCategory[0]).toMatchObject({
+      category: "Math / formula",
+      totalCount: 1,
+    });
+    const sig1 = buildPracticeSignals(doc, T0 + 4000);
+    expect(sig1.feedbackProfile.mistakeCounts?.["Math / formula"]).toBe(1);
+
+    // 2. Classified session item -> wrap-up copies mistake & sourceEventId -> counted ONCE, not twice
+    let doc2 = startSession(makePlannedDoc(), S1, T0);
+    doc2 = recordAssignmentOutcome(
+      doc2,
+      S1,
+      1,
+      { outcome: "solved_editorial", mistake: "DP state / transition" },
+      T0 + 1000,
+    );
+    doc2 = finishSessionWithWrapUp(
+      doc2,
+      S1,
+      [{ index: 1, enqueue: "revision", delayDays: 1 }],
+      T0 + 2000,
+    );
+    expect(doc2.notes["1900/B"].sourceEventId).toBe(
+      doc2.sessions[0].items[1].eventId,
+    );
+    expect(computeMistakeIntelligence(doc2, T0 + 3000).totalClassifiedAll).toBe(1);
+    expect(
+      buildPracticeSignals(doc2, T0 + 3000).feedbackProfile.mistakeCounts?.[
+        "DP state / transition"
+      ],
+    ).toBe(1);
+
+    // 3. Correcting linked note's category updates the authoritative session item so count stays 1 with new category
+    doc2 = updateNoteMeta(
+      doc2,
+      "1900/B",
+      { mistake: "Edge case / boundary" },
+      T0 + 4000,
+    );
+    expect(doc2.sessions[0].items[1].mistake).toBe("Edge case / boundary");
+    const m2 = computeMistakeIntelligence(doc2, T0 + 5000);
+    expect(m2.totalClassifiedAll).toBe(1);
+    expect(m2.byCategory[0]).toMatchObject({
+      category: "Edge case / boundary",
+      totalCount: 1,
+    });
+
+    // 4. Even if legacy/hand-edited data had a linked note with a DIFFERENT category than the session item,
+    // both distinct categories are preserved rather than silently suppressed
+    const divergentDoc: WorkspaceV2 = {
+      ...doc2,
+      notes: {
+        ...doc2.notes,
+        "1900/B": {
+          ...doc2.notes["1900/B"],
+          mistake: "Implementation bug",
+        },
+      },
+    };
+    expect(
+      computeMistakeIntelligence(divergentDoc, T0 + 5000).totalClassifiedAll,
+    ).toBe(2);
+
+    // 5. Wrap-up with unclassified item must NOT overwrite or relink an existing independently classified note
+    const sFollowUp = "00000000-0000-4000-8000-000000000077";
+    let doc3: WorkspaceV2 = {
+      ...doc,
+      sessions: [
+        {
+          id: sFollowUp,
+          state: "Planned",
+          created: T0 + DAY_MS,
+          settings: baseSettings,
+          items: [{ p: mkProblem(1900, "A", 1200, ["greedy"]), role: "Core" }],
+        },
+        ...doc.sessions,
+      ],
+    };
+    doc3 = startSession(doc3, sFollowUp, T0 + DAY_MS + 100);
+    doc3 = recordAssignmentOutcome(
+      doc3,
+      sFollowUp,
+      0,
+      { outcome: "solved_independent" },
+      T0 + DAY_MS + 200,
+    );
+    doc3 = finishSessionWithWrapUp(
+      doc3,
+      sFollowUp,
+      [{ index: 0, enqueue: "revision", delayDays: 3 }],
+      T0 + DAY_MS + 300,
+    );
+    expect(doc3.notes["1900/A"].mistake).toBe("Math / formula");
+    expect(doc3.notes["1900/A"].sourceEventId).toBeUndefined();
+    expect(
+      computeMistakeIntelligence(doc3, T0 + DAY_MS + 400).totalClassifiedAll,
+    ).toBe(1);
+
+    // 6. Deleting source session still preserves note's mistake
+    const afterSessionDelete: Workspace = { ...doc2, sessions: [] };
+    expect(
+      computeMistakeIntelligence(afterSessionDelete, T0 + 5000).totalClassifiedAll,
+    ).toBe(1);
+  });
+
+  it("RV-12: distinguishes exposure from actual attempts on abandoned and skipped assignments", () => {
+    // 1. Planned session abandoned without touching any items => empty openIds & empty attemptedIds
+    let doc = abandonSession(makePlannedDoc(), S1, T0 + 1000);
+    // Delete S2 so only abandoned S1 exists
+    doc = { ...doc, sessions: [doc.sessions[0]] };
+    const sigAbandonedPlanned = buildPracticeSignals(doc, T0 + 2000);
+    expect(sigAbandonedPlanned.exclusions.openIds).toEqual([]);
+    expect(sigAbandonedPlanned.exclusions.attemptedIds).toEqual([]);
+    expect(sigAbandonedPlanned.exclusions.completedIds).toEqual([]);
+
+    // 2. Active session: item 0 solved, item 1 stuck, item 2 untouched, item 3 explicitly skipped, item 4 untouched -> abandoned
+    let doc2 = startSession(makePlannedDoc(), S1, T0 + 1000);
+    doc2 = { ...doc2, sessions: [doc2.sessions[0]] };
+    doc2 = recordAssignmentOutcome(
+      doc2,
+      S1,
+      0,
+      { outcome: "solved_independent" },
+      T0 + 2000,
+    );
+    doc2 = recordAssignmentOutcome(
+      doc2,
+      S1,
+      1,
+      { outcome: "attempted_stuck" },
+      T0 + 3000,
+    );
+    doc2 = recordAssignmentOutcome(
+      doc2,
+      S1,
+      3,
+      { outcome: "skipped" },
+      T0 + 4000,
+    );
+    // While still Active, untouched items 2 and 4 are in openIds
+    const sigWhileActive = buildPracticeSignals(doc2, T0 + 4500);
+    expect(sigWhileActive.exclusions.openIds).toContain("1900/C");
+    expect(sigWhileActive.exclusions.openIds).toContain("1900/E");
+    expect(sigWhileActive.exclusions.openIds).toContain("1900/B"); // stuck is still open in active session
+
+    // After abandoning, untouched (1900/C, 1900/E) and skipped (1900/D) are NOT in attemptedIds or openIds
+    const docAbandoned = abandonSession(doc2, S1, T0 + 5000);
+    const sigAfterAbandon = buildPracticeSignals(docAbandoned, T0 + 6000);
+    expect(sigAfterAbandon.exclusions.openIds).toEqual([]);
+    expect(sigAfterAbandon.exclusions.completedIds).toEqual(["1900/A"]);
+    expect(sigAfterAbandon.exclusions.attemptedIds).toEqual(
+      expect.arrayContaining(["1900/A", "1900/B"]),
+    );
+    expect(sigAfterAbandon.exclusions.attemptedIds).not.toContain("1900/C");
+    expect(sigAfterAbandon.exclusions.attemptedIds).not.toContain("1900/D");
+    expect(sigAfterAbandon.exclusions.attemptedIds).not.toContain("1900/E");
+
+    // Verify Fresh recommendation mode still allows untouched abandoned 1900/C
+    const freshRec = recommendV2(
+      [],
+      [{ ...mkProblem(1900, "C", 1400, ["graphs"]), type: "PROGRAMMING" }],
+      1400,
+      "Balanced",
+      Math.floor((T0 + 6000) / 1000),
+      {
+        options: { ...baseSettings, count: 1, fresh: true },
+        exclusions: sigAfterAbandon.exclusions,
+      },
+    );
+    expect(freshRec.items.map((x) => `${x.p.contestId}/${x.p.index}`)).toContain(
+      "1900/C",
+    );
+  });
+
+  it("RV-16: rejects note quota overflow atomically in addBookmark and finishSessionWithWrapUp", () => {
+    const notes: Record<string, WorkspaceV2["notes"][string]> = {};
+    for (let i = 0; i < MAX_NOTES; i++) {
+      notes[`${5000 + i}/A`] = {
+        p: mkProblem(5000 + i, "A"),
+        note: "Existing",
+        mistake: "Unclassified",
+        assisted: false,
+        stage: 0,
+        due: 0,
+        kind: "bookmark",
+        state: "active",
+      };
+    }
+    const fullDoc: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes,
+      sessions: [
+        {
+          id: S1,
+          state: "Active",
+          created: T0,
+          started: T0 + 1000,
+          settings: baseSettings,
+          items: [
+            {
+              p: mkProblem(5000, "A"),
+              role: "Warmup",
+              outcome: "solved_editorial",
+              done: T0 + 2000,
+              method: "Editorial",
+            },
+            {
+              p: mkProblem(9999, "Z"),
+              role: "Core",
+              outcome: "attempted_stuck",
+            },
+          ],
+        },
+      ],
+    };
+
+    // Updating an existing note (5000/A) via addBookmark succeeds at 500 notes
+    const updatedExisting = addBookmark(fullDoc, mkProblem(5000, "A"), T0 + 3000);
+    expect(Object.keys(updatedExisting.notes)).toHaveLength(MAX_NOTES);
+
+    // Adding a brand new note (9999/Z) via addBookmark at 500 throws MergeLimitError without mutation
+    const snap = JSON.stringify(fullDoc);
+    expect(() => addBookmark(fullDoc, mkProblem(9999, "Z"), T0 + 3000)).toThrow(
+      MergeLimitError,
+    );
+    expect(JSON.stringify(fullDoc)).toBe(snap);
+
+    // Wrap-up queuing a new note (9999/Z) at 500 throws MergeLimitError atomically (session remains Active)
+    expect(() =>
+      finishSessionWithWrapUp(
+        fullDoc,
+        S1,
+        [
+          { index: 0, enqueue: "revision", delayDays: 1 },
+          { index: 1, enqueue: "retry", delayDays: 2 },
+        ],
+        T0 + 4000,
+      ),
+    ).toThrow(MergeLimitError);
+    expect(JSON.stringify(fullDoc)).toBe(snap);
+
+    // Deselecting the new note (enqueue: "none" for 9999/Z) while updating existing 5000/A succeeds cleanly
+    const finished = finishSessionWithWrapUp(
+      fullDoc,
+      S1,
+      [
+        { index: 0, enqueue: "revision", delayDays: 1 },
+        { index: 1, enqueue: "none" },
+      ],
+      T0 + 4000,
+    );
+    expect(finished.sessions[0].state).toBe("Completed");
+    expect(Object.keys(finished.notes)).toHaveLength(MAX_NOTES);
+    expect(finished.notes["9999/Z"]).toBeUndefined();
+
+    // At 499 notes, wrap-up attempting to add 2 new notes throws MergeLimitError atomically
+    const notes499 = { ...notes };
+    delete notes499["5000/A"];
+    const doc499: WorkspaceV2 = {
+      ...fullDoc,
+      notes: notes499,
+      sessions: [
+        {
+          ...fullDoc.sessions[0],
+          items: [
+            {
+              p: mkProblem(9998, "X"),
+              role: "Warmup",
+              outcome: "solved_editorial",
+              done: T0 + 2000,
+              method: "Editorial",
+            },
+            {
+              p: mkProblem(9999, "Z"),
+              role: "Core",
+              outcome: "attempted_stuck",
+            },
+          ],
+        },
+      ],
+    };
+    const snap499 = JSON.stringify(doc499);
+    expect(() =>
+      finishSessionWithWrapUp(
+        doc499,
+        S1,
+        [
+          { index: 0, enqueue: "revision", delayDays: 1 },
+          { index: 1, enqueue: "retry", delayDays: 2 },
+        ],
+        T0 + 4000,
+      ),
+    ).toThrow(MergeLimitError);
+    expect(JSON.stringify(doc499)).toBe(snap499);
   });
 });

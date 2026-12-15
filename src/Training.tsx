@@ -43,11 +43,14 @@ import {
   retireAsMastered,
   startSession,
   startV1Session,
+  updateNoteMeta,
   updateV1NoteMeta,
   type EvidenceMap,
   type PartitionedQueueItem,
 } from "../server/learning";
 import {
+  MAX_SESSIONS,
+  MergeLimitError,
   buildPracticeSignals,
   documentSchemaVersion,
   upgradeToV2,
@@ -101,7 +104,7 @@ import {
   ProgressPanel,
   TodayPanel,
 } from "./TrainingPanels";
-import { SessionRunner } from "./TrainingSession";
+import { SessionRunner, type SaveOutcome } from "./TrainingSession";
 import { RevisionCard } from "./TrainingRevision";
 
 type Snapshot = {
@@ -313,8 +316,10 @@ export default function Training({
     document: Workspace,
     importGuest = false,
     opts?: { updateLegacyBaseline?: string },
-  ): Promise<boolean> {
-    if (!snapshot || busy) return false;
+  ): Promise<SaveOutcome> {
+    if (!snapshot || busy) {
+      return { ok: false, error: "Workspace is busy. Retry shortly." };
+    }
     lock(true);
     fail("");
     try {
@@ -365,10 +370,11 @@ export default function Training({
         });
       }
       if (importGuest) mark(true);
-      return true;
+      return { ok: true };
     } catch (e) {
-      fail((e as Error).message);
-      return false;
+      const msg = (e as Error).message || "Save failed.";
+      fail(msg);
+      return { ok: false, error: msg };
     } finally {
       lock(false);
     }
@@ -377,15 +383,18 @@ export default function Training({
   async function mutate(
     build: () => Workspace,
     opts?: { updateLegacyBaseline?: string },
-  ): Promise<boolean> {
-    if (!snapshot || busy) return false;
+  ): Promise<SaveOutcome> {
+    if (!snapshot || busy) {
+      return { ok: false, error: "Workspace is busy. Retry shortly." };
+    }
     fail("");
     let next: Workspace;
     try {
       next = build();
     } catch (e) {
-      fail((e as Error).message);
-      return false;
+      const msg = (e as Error).message || "Save failed.";
+      fail(msg);
+      return { ok: false, error: msg };
     }
     return write(next, false, opts);
   }
@@ -683,6 +692,21 @@ export default function Training({
         );
       })()}
 
+      {user &&
+        importPreview &&
+        !importPreview.hasAnyData &&
+        importPreview.malformedKeys.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-xs text-fg"
+          >
+            Unable to read local guest storage for{" "}
+            <span className="font-mono font-medium">{h}</span> (
+            {importPreview.malformedKeys.join(", ")}). Original local data was
+            left untouched.
+          </div>
+        )}
+
       {/* Explicit Active-Session Import Conflict Resolution Dialog (RV-05) */}
       {user && importConflict && (
         <Dialog
@@ -918,35 +942,9 @@ export default function Training({
                           );
                           return;
                         }
-                        await mutate(() => {
-                          const base = upgradeToV2(doc);
-                          const cur = base.notes[pid] as
-                            | WorkspaceNote
-                            | undefined;
-                          if (!cur) return base;
-                          const ts = Date.now();
-                          const mistakeChanged =
-                            patch.mistake !== undefined &&
-                            patch.mistake !== cur.mistake &&
-                            patch.mistake !== "Unclassified";
-                          const updated: WorkspaceNote = {
-                            ...cur,
-                            ...(patch.note !== undefined
-                              ? { note: patch.note }
-                              : {}),
-                            ...(patch.mistake !== undefined
-                              ? { mistake: patch.mistake }
-                              : {}),
-                            ...(patch.assisted !== undefined
-                              ? { assisted: patch.assisted }
-                              : {}),
-                            ...(mistakeChanged ? { mistakeAt: ts } : {}),
-                          };
-                          return {
-                            ...base,
-                            notes: { ...base.notes, [pid]: updated },
-                          };
-                        });
+                        await mutate(() =>
+                          updateNoteMeta(doc, pid, patch, Date.now()),
+                        );
                       }}
                       onReview={async (grade, draftNote) => {
                         await mutate(() =>
@@ -1119,8 +1117,8 @@ export default function Training({
                         ),
                       );
                     }}
-                    onPatchMeta={async (index, patch) => {
-                      await mutate(() => {
+                    onPatchMeta={(index, patch) =>
+                      mutate(() => {
                         if (v1Locked) {
                           if (!patch.feedback) {
                             throw Error(
@@ -1135,8 +1133,8 @@ export default function Training({
                           );
                         }
                         return patchAssignmentMeta(doc, plan.id, index, patch);
-                      });
-                    }}
+                      })
+                    }
                     onClearOutcome={async (index) => {
                       await mutate(() =>
                         v1Locked
@@ -1153,8 +1151,8 @@ export default function Training({
                         dismissPublicAc(doc, plan.id, index, acAt),
                       );
                     }}
-                    onFinish={async (choices) => {
-                      await mutate(() =>
+                    onFinish={(choices) =>
+                      mutate(() =>
                         v1Locked
                           ? finishV1Session(
                               doc as WorkspaceV1,
@@ -1167,8 +1165,8 @@ export default function Training({
                               choices,
                               Date.now(),
                             ),
-                      );
-                    }}
+                      )
+                    }
                     onAbandon={async () => {
                       await mutate(() =>
                         v1Locked
@@ -1262,7 +1260,7 @@ function Generator({
   h: string;
   doc: Workspace;
   v1Locked: boolean;
-  mutate: (build: () => Workspace) => Promise<boolean>;
+  mutate: (build: () => Workspace) => Promise<SaveOutcome>;
   select: (id: string) => void;
 }) {
   const drill = drillOptions(location.search);
@@ -1343,7 +1341,12 @@ function Generator({
       })),
       settings: options,
     };
-    const ok = await mutate(() => {
+    const res = await mutate(() => {
+      if (doc.sessions.length >= MAX_SESSIONS) {
+        throw new MergeLimitError(
+          `Cannot save session: workspace reached the ${MAX_SESSIONS}-session limit. Delete an older session first.`,
+        );
+      }
       if (v1Locked) {
         return workspaceV1.parse({
           ...(doc as WorkspaceV1),
@@ -1354,7 +1357,7 @@ function Generator({
       const base = upgradeToV2(doc);
       return { ...base, settings: options, sessions: [s, ...base.sessions] };
     });
-    if (ok) {
+    if (res.ok) {
       select(s.id);
       show(undefined);
     }

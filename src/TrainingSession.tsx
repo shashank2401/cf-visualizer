@@ -24,6 +24,7 @@ import {
   type WrapUpChoice,
 } from "../server/learning";
 import {
+  MAX_REFLECTION_LENGTH,
   MISTAKE_CATEGORIES,
   classifyAssignment,
   isAssignmentCompleted,
@@ -42,6 +43,8 @@ import {
   DialogTitle,
 } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
+
+export type SaveOutcome = { ok: boolean; error?: string };
 
 function outcomeBadge(item: WorkspaceAssignment): {
   label: string;
@@ -93,14 +96,17 @@ export function SessionRunner({
         "feedback" | "mistake" | "reflection" | "solveMinutes"
       >
     >,
-  ) => Promise<void>;
+  ) => Promise<SaveOutcome>;
   onClearOutcome: (index: number) => Promise<void>;
   onDismissAc: (index: number, acAt: number) => Promise<void>;
-  onFinish: (choices?: WrapUpChoice[]) => Promise<void>;
+  onFinish: (choices?: WrapUpChoice[]) => Promise<SaveOutcome>;
   onAbandon: () => Promise<void>;
 }) {
   const [now, tick] = useState(Date.now);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [reflectionDrafts, setReflectionDrafts] = useState<
+    Record<number, string>
+  >({});
   const [wrapUpOpen, setWrapUpOpen] = useState(false);
 
   useEffect(() => {
@@ -482,14 +488,23 @@ export function SessionRunner({
                     </span>
                     <select
                       aria-label={`Outcome select ${i + 1}`}
-                      value={item.outcome ?? (cls === "editorial" ? "solved_editorial" : "solved_independent")}
-                      onChange={(e) =>
+                      value={
+                        item.outcome ??
+                        (cls === "editorial" ? "solved_editorial" : "")
+                      }
+                      onChange={(e) => {
+                        if (!e.target.value) return;
                         void onRecordOutcome(i, {
                           outcome: e.target.value as ItemOutcome,
-                        })
-                      }
+                        });
+                      }}
                       className="h-8 w-full rounded-md border border-border bg-card-elevated px-2 text-xs text-fg"
                     >
+                      {!item.outcome && cls === "unknown_completed" && (
+                        <option value="" disabled>
+                          Legacy completion (unknown assistance)
+                        </option>
+                      )}
                       <option value="solved_independent">Solved independently</option>
                       <option value="solved_hint">Solved with hint</option>
                       <option value="solved_editorial">Solved with editorial</option>
@@ -537,15 +552,30 @@ export function SessionRunner({
                   </label>
                   <label className="space-y-1 sm:col-span-3">
                     <span className="block text-[11px] font-medium text-muted">
-                      Short takeaway (optional, saved to journal if queued)
+                      Short takeaway (optional, max {MAX_REFLECTION_LENGTH} chars, saved to journal if queued)
                     </span>
                     <Input
-                      maxLength={600}
+                      maxLength={MAX_REFLECTION_LENGTH}
                       placeholder="Key observation, invariant, or bug to remember"
-                      defaultValue={item.reflection ?? ""}
-                      onBlur={(e) =>
-                        void onPatchMeta(i, { reflection: e.target.value })
+                      value={reflectionDrafts[i] ?? item.reflection ?? ""}
+                      onChange={(e) =>
+                        setReflectionDrafts((prev) => ({
+                          ...prev,
+                          [i]: e.target.value,
+                        }))
                       }
+                      onBlur={async (e) => {
+                        const val = e.target.value;
+                        if (val === (item.reflection ?? "")) return;
+                        const res = await onPatchMeta(i, { reflection: val });
+                        if (res.ok) {
+                          setReflectionDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[i];
+                            return next;
+                          });
+                        }
+                      }}
                       className="h-8 text-xs"
                     />
                   </label>
@@ -607,8 +637,9 @@ export function SessionRunner({
           items={items}
           onClose={() => setWrapUpOpen(false)}
           onConfirm={async (choices) => {
-            setWrapUpOpen(false);
-            await onFinish(choices);
+            const res = await onFinish(choices);
+            if (res.ok) setWrapUpOpen(false);
+            return res;
           }}
         />
       )}
@@ -623,7 +654,7 @@ function WrapUpDialog({
 }: {
   items: WorkspaceAssignment[];
   onClose: () => void;
-  onConfirm: (choices: WrapUpChoice[]) => Promise<void>;
+  onConfirm: (choices: WrapUpChoice[]) => Promise<SaveOutcome>;
 }) {
   const [drafts, setDrafts] = useState<
     Array<{
@@ -641,6 +672,8 @@ function WrapUpDialog({
       };
     }),
   );
+  const [submitting, setSubmitting] = useState(false);
+  const [dialogError, setDialogError] = useState("");
 
   const summary = {
     independent: items.filter((i) => classifyAssignment(i) === "independent")
@@ -653,8 +686,38 @@ function WrapUpDialog({
     skipped: items.filter((i) => classifyAssignment(i) === "skipped").length,
   };
 
+  async function submit() {
+    if (submitting) return;
+    const tooLong = drafts.findIndex(
+      (d) => d.reflection.length > MAX_REFLECTION_LENGTH,
+    );
+    if (tooLong !== -1) {
+      setDialogError(
+        `Takeaway for ${problemId(items[tooLong].p)} must be at most ${MAX_REFLECTION_LENGTH} characters (currently ${drafts[tooLong].reflection.length}).`,
+      );
+      return;
+    }
+    setSubmitting(true);
+    setDialogError("");
+    try {
+      const res = await onConfirm(
+        drafts.map((d, index) => ({
+          index,
+          enqueue: d.enqueue,
+          mistake: d.mistake,
+          reflection: d.reflection,
+        })),
+      );
+      if (!res.ok) {
+        setDialogError(res.error || "Could not complete wrap-up. Please retry.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
       <DialogContent
         aria-label="Session wrap-up"
         className="max-h-[85vh] max-w-2xl overflow-y-auto"
@@ -668,11 +731,21 @@ function WrapUpDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {dialogError && (
+          <div
+            role="alert"
+            className="mt-3 rounded-md border border-negative/30 bg-negative-soft px-3 py-2 text-xs text-fg"
+          >
+            {dialogError}
+          </div>
+        )}
+
         <div className="mt-4 space-y-3">
           {items.map((item, i) => {
             const def = defaultEnqueueChoice(item);
             const badge = outcomeBadge(item);
             const row = drafts[i];
+            const overLimit = row.reflection.length > MAX_REFLECTION_LENGTH;
             return (
               <div
                 key={problemId(item.p)}
@@ -700,6 +773,7 @@ function WrapUpDialog({
                     </span>
                     <select
                       aria-label={`Queue action ${i + 1}`}
+                      disabled={submitting}
                       value={row.enqueue}
                       onChange={(e) =>
                         setDrafts((prev) =>
@@ -723,6 +797,7 @@ function WrapUpDialog({
                     </span>
                     <select
                       aria-label={`Wrap-up mistake ${i + 1}`}
+                      disabled={submitting}
                       value={row.mistake}
                       onChange={(e) =>
                         setDrafts((prev) =>
@@ -742,45 +817,51 @@ function WrapUpDialog({
                   </label>
                 </div>
 
-                <Input
-                  aria-label={`Wrap-up takeaway ${i + 1}`}
-                  maxLength={600}
-                  placeholder="Optional 1-line takeaway..."
-                  value={row.reflection}
-                  onChange={(e) =>
-                    setDrafts((prev) =>
-                      prev.map((d, idx) =>
-                        idx === i ? { ...d, reflection: e.target.value } : d,
-                      ),
-                    )
-                  }
-                  className="h-8 text-xs"
-                />
+                <div className="space-y-1">
+                  <Input
+                    aria-label={`Wrap-up takeaway ${i + 1}`}
+                    maxLength={MAX_REFLECTION_LENGTH}
+                    disabled={submitting}
+                    placeholder={`Optional 1-line takeaway (max ${MAX_REFLECTION_LENGTH} chars)...`}
+                    value={row.reflection}
+                    onChange={(e) =>
+                      setDrafts((prev) =>
+                        prev.map((d, idx) =>
+                          idx === i ? { ...d, reflection: e.target.value } : d,
+                        ),
+                      )
+                    }
+                    className="h-8 text-xs"
+                  />
+                  {overLimit && (
+                    <p className="text-[11px] text-negative">
+                      {row.reflection.length} / {MAX_REFLECTION_LENGTH}{" "}
+                      characters
+                    </p>
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
 
         <div className="mt-5 flex items-center justify-end gap-2">
-          <Button size="sm" variant="default" onClick={onClose}>
+          <Button
+            size="sm"
+            variant="default"
+            disabled={submitting}
+            onClick={onClose}
+          >
             Cancel
           </Button>
           <Button
             size="sm"
             variant="primary"
-            onClick={() =>
-              void onConfirm(
-                drafts.map((d, index) => ({
-                  index,
-                  enqueue: d.enqueue,
-                  mistake: d.mistake,
-                  reflection: d.reflection,
-                })),
-              )
-            }
+            disabled={submitting}
+            onClick={() => void submit()}
           >
             <Check className="h-3.5 w-3.5" />
-            Confirm & complete
+            {submitting ? "Saving…" : "Confirm & complete"}
           </Button>
         </div>
       </DialogContent>
