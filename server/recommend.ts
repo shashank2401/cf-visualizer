@@ -150,6 +150,7 @@ export type RecommendInputsV2 = {
   feedback?: number;
   feedbackProfile?: FeedbackProfile;
   exclusions?: PracticeExclusions;
+  includeInteractive?: boolean;
 };
 
 type MergedProblem = {
@@ -159,7 +160,7 @@ type MergedProblem = {
   format: ProblemFormatClass;
   hasDisqualifyingType: boolean;
   hasSpecialTag: boolean;
-  hasInteractiveTag: boolean;
+  hasInteractiveCue: boolean;
 };
 
 type Candidate = {
@@ -168,6 +169,7 @@ type Candidate = {
   p: Problem;
   rating: number;
   tags: string[];
+  format: ProblemFormatClass;
   history: Sub[];
   judgedHistory: Sub[];
   officialHistory: Sub[];
@@ -192,25 +194,37 @@ function round100(v: number): number {
   return Math.round(v / 100) * 100;
 }
 
+const INTERACTIVE_NAME_RE = /\binteractive\b/i;
+
+export function hasInteractiveCue(p: Problem): boolean {
+  return (
+    p.tags.includes("interactive") ||
+    INTERACTIVE_NAME_RE.test(p.name ?? "")
+  );
+}
+
 export function classifyProblemFormat(
   p: Problem,
   disqualifiers?: {
     hasDisqualifyingType?: boolean;
     hasSpecialTag?: boolean;
     hasInteractiveTag?: boolean;
+    hasInteractiveCue?: boolean;
   },
 ): ProblemFormatClass {
   if (!problemId(p)) return "unsafe_or_gym";
   const hasSpecial =
     Boolean(disqualifiers?.hasSpecialTag) || p.tags.includes("*special");
   if (hasSpecial) return "special";
-  const hasInteractive =
-    Boolean(disqualifiers?.hasInteractiveTag) || p.tags.includes("interactive");
-  if (hasInteractive) return "interactive";
   const badType =
     Boolean(disqualifiers?.hasDisqualifyingType) ||
     (p.type !== undefined && p.type !== "PROGRAMMING");
   if (badType) return "non_programming";
+  const hasInteractive =
+    Boolean(disqualifiers?.hasInteractiveCue) ||
+    Boolean(disqualifiers?.hasInteractiveTag) ||
+    hasInteractiveCue(p);
+  if (hasInteractive) return "interactive";
   if (
     p.rating == null ||
     !Number.isFinite(p.rating) ||
@@ -232,7 +246,7 @@ function mergeObservedAndCatalog(
       fromCatalog: boolean;
       hasDisqualifyingType: boolean;
       hasSpecialTag: boolean;
-      hasInteractiveTag: boolean;
+      hasInteractiveCue: boolean;
     }
   >();
 
@@ -242,7 +256,7 @@ function mergeObservedAndCatalog(
     const k = key(p);
     const disqType = p.type !== undefined && p.type !== "PROGRAMMING";
     const special = p.tags.includes("*special");
-    const interactive = p.tags.includes("interactive");
+    const interactive = hasInteractiveCue(p);
     const existing = byKey.get(k);
     if (!existing) {
       byKey.set(k, {
@@ -250,7 +264,7 @@ function mergeObservedAndCatalog(
         fromCatalog,
         hasDisqualifyingType: disqType,
         hasSpecialTag: special,
-        hasInteractiveTag: interactive,
+        hasInteractiveCue: interactive,
       });
       return;
     }
@@ -269,7 +283,7 @@ function mergeObservedAndCatalog(
       fromCatalog: existing.fromCatalog || fromCatalog,
       hasDisqualifyingType: existing.hasDisqualifyingType || disqType,
       hasSpecialTag: existing.hasSpecialTag || special,
-      hasInteractiveTag: existing.hasInteractiveTag || interactive,
+      hasInteractiveCue: existing.hasInteractiveCue || interactive,
     });
   };
 
@@ -290,7 +304,7 @@ function mergeObservedAndCatalog(
       format,
       hasDisqualifyingType: rec.hasDisqualifyingType,
       hasSpecialTag: rec.hasSpecialTag,
-      hasInteractiveTag: rec.hasInteractiveTag,
+      hasInteractiveCue: rec.hasInteractiveCue,
     });
   }
   return { merged, legacyUntypedCatalogCount };
@@ -526,6 +540,9 @@ function buildDiagnostics(params: {
         label: "Allow prior attempts",
         patch: { fresh: false },
       });
+    } else if (funnel.afterFormatSafety === 0 && legacyUntypedCatalogCount > 0) {
+      bottleneck = "catalog_empty";
+      explanation = `${legacyUntypedCatalogCount} catalog problem(s) lack verified PROGRAMMING format metadata and are quarantined pending catalog refresh. Retry shortly.`;
     } else if (options.topic && funnel.afterTopicFilter === 0) {
       bottleneck = "explicit_topic_empty";
       explanation = `No eligible unsolved problems match the topic "${options.topic}".`;
@@ -821,15 +838,18 @@ export function recommendV2(
   }
 
   // Hard filtering (NEVER relaxed)
-  const allowInteractive = explicitTopic === "interactive";
+  // RV-13: Conservatively quarantine legacy_untyped rows until refreshed with
+  // verified PROGRAMMING metadata, and require positive opt-in for interactive.
+  const allowInteractive =
+    explicitTopic === "interactive" || Boolean(inputs.includeInteractive);
   const hardEligible: Candidate[] = [];
 
   for (const entry of merged.values()) {
     const formatOk =
       entry.format === "programming" ||
-      entry.format === "legacy_untyped" ||
       (allowInteractive &&
         entry.format === "interactive" &&
+        entry.p.type === "PROGRAMMING" &&
         !entry.hasDisqualifyingType &&
         !entry.hasSpecialTag &&
         entry.p.rating != null &&
@@ -860,7 +880,13 @@ export function recommendV2(
     funnel.afterFreshFilter++;
 
     const uniqueTags = [...new Set(entry.p.tags.filter(Boolean))];
-    if (explicitTopic && !uniqueTags.includes(explicitTopic)) continue;
+    if (
+      explicitTopic &&
+      !uniqueTags.includes(explicitTopic) &&
+      !(explicitTopic === "interactive" && entry.format === "interactive")
+    ) {
+      continue;
+    }
     funnel.afterTopicFilter++;
 
     const ratingVal = entry.p.rating!;
@@ -882,6 +908,7 @@ export function recommendV2(
       p: entry.p,
       rating: ratingVal,
       tags: uniqueTags,
+      format: entry.format,
       history: hist,
       judgedHistory,
       officialHistory,
@@ -1076,25 +1103,6 @@ export function recommendV2(
     );
   }
 
-  // Compute funnel counts across ALL tiers (distinct survivors)
-  const modeEligibleAll = new Set<string>();
-  const windowEligibleAll = new Set<string>();
-  for (const tier of tiers) {
-    for (const c of hardEligible) {
-      if (!tier.accepts(c)) continue;
-      modeEligibleAll.add(c.canonicalKey);
-      if (
-        customRange ||
-        !tier.allowAutoWindow ||
-        Math.abs(c.rating - target) <= 500
-      ) {
-        windowEligibleAll.add(c.canonicalKey);
-      }
-    }
-  }
-  funnel.afterModeEligibility = modeEligibleAll.size;
-  funnel.afterDifficultyWindow = windowEligibleAll.size;
-
   // Topic aim calculation (one bounded feedback shift, never stacking global + topic)
   const computeAim = (
     primaryTag: string,
@@ -1132,6 +1140,51 @@ export function recommendV2(
       ? clamp(uncapped, Math.max(800, options.min), options.max)
       : uncapped;
   };
+
+  // RV-17: Compute distinct mode- and window-eligible survivors across ALL tiers,
+  // slot deltas, and candidate primary tags using the same rules as selection.
+  const slotDeltas = [
+    ...new Set(
+      Array.from(
+        { length: effectiveSlotCount },
+        (_, slotIdx) => slotSpec(mode, slotIdx, effectiveSlotCount).delta,
+      ),
+    ),
+  ];
+  const modeEligibleAll = new Set<string>();
+  const windowEligibleAll = new Set<string>();
+  for (const tier of tiers) {
+    for (const c of hardEligible) {
+      if (!tier.accepts(c)) continue;
+      modeEligibleAll.add(c.canonicalKey);
+      if (customRange || !tier.allowAutoWindow) {
+        windowEligibleAll.add(c.canonicalKey);
+        continue;
+      }
+      const possiblePrimaries = explicitTopic
+        ? [explicitTopic]
+        : tier.qualifyingTags && tier.qualifyingTags(c).length > 0
+          ? tier.qualifyingTags(c)
+          : c.tags.length > 0
+            ? c.tags
+            : ["mixed"];
+      let fitsAnySlot = false;
+      for (const primaryTag of possiblePrimaries) {
+        for (const delta of slotDeltas) {
+          if (Math.abs(c.rating - computeAim(primaryTag, delta)) <= 500) {
+            fitsAnySlot = true;
+            break;
+          }
+        }
+        if (fitsAnySlot) break;
+      }
+      if (fitsAnySlot) {
+        windowEligibleAll.add(c.canonicalKey);
+      }
+    }
+  }
+  funnel.afterModeEligibility = modeEligibleAll.size;
+  funnel.afterDifficultyWindow = windowEligibleAll.size;
 
   // Pick primary tag for a candidate in the active tier
   const choosePrimaryTag = (

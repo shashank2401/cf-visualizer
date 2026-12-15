@@ -372,3 +372,151 @@ it("releases the owner throughout a restored global cooldown even with ready wor
     await api.close();
   }
 });
+
+it(
+  "RV-14: persists shared minimum 10s cooldown on exhausted catalog 503s, preserves longer deadlines, and defers fresh admission & restart without charging profile retries",
+  async () => {
+    const calls: Array<{ path: string; at: number }> = [];
+    let catalogHits = 0;
+    const send: typeof fetch = async (url) => {
+      const u = new URL(String(url));
+      calls.push({ path: u.pathname, at: Date.now() });
+      if (u.pathname.endsWith("problemset.problems")) {
+        catalogHits += 1;
+        return new Response("upstream busy", { status: 503 });
+      }
+      return Response.json({ status: "OK", result: [] });
+    };
+
+    const report = vi.fn();
+    // Expire catalog_sync so demand triggers catalog maintenance
+    await sql`insert into catalog_sync(singleton,updated) values(true,now()-interval '25 hours')
+      on conflict(singleton) do update set updated=excluded.updated`;
+
+    let worker = createWorker(report, send);
+    const api = await app(false, undefined, false, () => worker.wake());
+    setWorkerEnabled(true);
+
+    try {
+      const beforeStart = Date.now();
+      worker.wake();
+
+      // Wait until the 3 inline catalog 503 retries exhaust and worker parks without DB connection
+      await vi.waitFor(
+        async () => {
+          expect(catalogHits).toBe(3);
+          const cd = await getCooldownUntil();
+          expect(cd).toBeGreaterThanOrEqual(beforeStart + 9_000);
+          expect(
+            await sql`select pid from pg_stat_activity where application_name=${"cfi-worker-" + process.pid}`,
+          ).toHaveLength(0);
+        },
+        { timeout: 20_000, interval: 200 },
+      );
+
+      const persistedCooldown = await getCooldownUntil();
+      expect(persistedCooldown - Date.now()).toBeGreaterThan(5_000);
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "cooldown",
+          stage: "catalog",
+          status: 503,
+        }),
+      );
+
+      // Admit a fresh profile during the shared cooldown and simulate a worker restart:
+      // neither the original worker nor the restarted worker may call user.info early
+      // or charge a profile retry!
+      await worker.stop();
+      await enqueue(h);
+      worker = createWorker(report, send);
+      worker.start();
+
+      await vi.waitFor(
+        async () => {
+          expect((await api.inject("/api/health")).json()).toMatchObject({
+            worker: "cooldown",
+            ready: true,
+          });
+          expect(
+            await sql`select pid from pg_stat_activity where application_name=${"cfi-worker-" + process.pid}`,
+          ).toHaveLength(0);
+        },
+        { timeout: 5_000, interval: 150 },
+      );
+
+      expect(calls.some((c) => c.path.endsWith("user.info"))).toBe(false);
+      expect((await current()).retry_count).toBe(0);
+
+      // Verify monotone preservation when a longer Retry-After deadline is already persisted
+      const longer = Date.now() + 90_000;
+      await sql`insert into upstream_state(singleton,cooldown_until) values(true,${new Date(longer)})
+        on conflict(singleton) do update set cooldown_until=excluded.cooldown_until`;
+      const readBack = await getCooldownUntil();
+      expect(readBack).toBeGreaterThanOrEqual(longer - 1000);
+    } finally {
+      await worker.stop();
+      await api.close();
+      await sql`insert into catalog_sync(singleton,updated) values(true,now())
+        on conflict(singleton) do update set updated=now()`;
+    }
+  },
+  30_000,
+);
+
+it(
+  "RV-13: automatically refreshes a legacy untyped catalog on demand even when catalog_sync is within 24 hours",
+  async () => {
+    const legacyKey = JSON.stringify([9876, "A"]);
+    await sql`insert into catalog_sync(singleton,updated) values(true,now())
+      on conflict(singleton) do update set updated=now()`;
+    await sql`insert into problems(key,data,catalog) values(
+      ${legacyKey},
+      ${sql.json({ contestId: 9876, index: "A", name: "Legacy Untyped", rating: 1400, tags: ["math"] })},
+      true
+    ) on conflict(key) do update set data=excluded.data,catalog=true`;
+
+    let catalogFetched = false;
+    const send: typeof fetch = async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("problemset.problems")) {
+        catalogFetched = true;
+        return Response.json({
+          status: "OK",
+          result: {
+            problems: [
+              {
+                contestId: 9876,
+                index: "A",
+                name: "Legacy Untyped",
+                type: "PROGRAMMING",
+                rating: 1400,
+                tags: ["math"],
+              },
+            ],
+          },
+        });
+      }
+      return Response.json({ status: "OK", result: [] });
+    };
+
+    const worker = createWorker(vi.fn(), send);
+    setWorkerEnabled(true);
+    try {
+      worker.wake();
+      await vi.waitFor(
+        async () => {
+          expect(catalogFetched).toBe(true);
+          const [row] =
+            await sql`select data from problems where key=${legacyKey}`;
+          expect((row.data as { type?: string }).type).toBe("PROGRAMMING");
+        },
+        { timeout: 10_000, interval: 150 },
+      );
+    } finally {
+      await worker.stop();
+      await sql`delete from problems where key=${legacyKey}`;
+    }
+  },
+  15_000,
+);

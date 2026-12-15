@@ -487,6 +487,7 @@ export const MAX_ATTEMPTED_EXCLUSIONS = 2500;
 export const MAX_RECENT_EXPOSURE = 200;
 export const MAX_FEEDBACK_TAGS = 40;
 export const MAX_STUCK_ITEMS = 100;
+export const MAX_FEEDBACK_MISTAKE_COUNT = 500;
 
 export class ExclusionBudgetError extends Error {
   readonly statusCode = 413;
@@ -512,7 +513,10 @@ export const feedbackProfileSchema = z
       .refine((v) => Object.keys(v).length <= MAX_FEEDBACK_TAGS)
       .optional(),
     mistakeCounts: z
-      .record(z.string().min(1).max(80), z.int().min(0).max(500))
+      .record(
+        z.string().min(1).max(80),
+        z.int().min(0).max(MAX_FEEDBACK_MISTAKE_COUNT),
+      )
       .refine((v) => Object.keys(v).length <= 12)
       .optional(),
     stuckItems: z
@@ -648,7 +652,10 @@ export function buildPracticeSignals(
         if (itemTime >= prev) stuckCandidates.set(pid, itemTime);
       }
 
-      const ageDays = Math.floor(Math.max(0, (nowMs - itemTime) / 86_400_000));
+      const ageDays = Math.min(
+        36500,
+        Math.floor(Math.max(0, (nowMs - itemTime) / 86_400_000)),
+      );
       const existingExp = exposureById.get(pid);
       if (!existingExp || itemTime > existingExp.at) {
         exposureById.set(pid, {
@@ -862,10 +869,17 @@ export function buildPracticeSignals(
       stuck,
     }));
 
+  // RV-15: Sort top 12 categories by exact counts, then saturate wire ranking
+  // summary counts to the validator ceiling while preserving full analytics counts
+  // in computeMistakeIntelligence and complete exclusions.
   const trimmedMistakes = Object.fromEntries(
     Object.entries(mistakeCounts)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 12),
+      .slice(0, 12)
+      .map(([cat, count]) => [
+        cat,
+        Math.min(MAX_FEEDBACK_MISTAKE_COUNT, count),
+      ]),
   );
 
   return {

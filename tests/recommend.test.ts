@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { recommendV2, classifyProblemFormat } from "../server/recommend.ts";
+import {
+  recommendV2,
+  classifyProblemFormat,
+  hasInteractiveCue,
+} from "../server/recommend.ts";
 import { canonicalKeyFromId, problemId, type Problem, type Sub } from "../server/cf.ts";
 import {
   buildPracticeSignals,
   ExclusionBudgetError,
+  feedbackProfileSchema,
+  MAX_FEEDBACK_MISTAKE_COUNT,
   type Options,
   type Workspace,
+  type WorkspaceV2,
 } from "../server/workspace.ts";
+import { computeMistakeIntelligence } from "../server/learning.ts";
 
 const NOW = Date.parse("2026-12-14T00:00:00Z") / 1000;
 const DAY = 86400;
@@ -263,11 +271,11 @@ describe("Milestone 3 — Recommendation Engine V2", () => {
     expect(classifyProblemFormat(pool[5])).toBe("unrated");
     expect(classifyProblemFormat(pool[6])).toBe("legacy_untyped");
 
-    // Ordinary recommendation admits PROGRAMMING + legacy_untyped only (2 problems)
+    // RV-13: Ordinary recommendation admits verified PROGRAMMING only (legacy_untyped quarantined)
     const clean = recommendV2([], pool, 1400, "Balanced", NOW, {
       options: baseOpts({ count: 5, minutes: 120 }),
     });
-    expect(clean.items.map((x) => problemId(x.p))).toEqual(["9001/A", "9006/A"]);
+    expect(clean.items.map((x) => problemId(x.p))).toEqual(["9001/A"]);
     expect(clean.diagnostics.legacyUntypedCatalogCount).toBe(1);
 
     // Explicit interactive topic opts in cleanly
@@ -466,7 +474,7 @@ describe("Milestone 3 — Recommendation Engine V2", () => {
 });
 
 import { afterAll, beforeAll } from "vitest";
-import { app } from "../server/api.ts";
+import { app, invalidateCatalogCache } from "../server/api.ts";
 import { sql } from "../server/db.ts";
 
 describe("Milestone 3 — /api/:h/practice HTTP contract & fail-closed exclusions", () => {
@@ -557,5 +565,356 @@ describe("Milestone 3 — /api/:h/practice HTTP contract & fail-closed exclusion
       await sql`delete from profiles where handle=${h}`;
       await api.close();
     }
+  });
+
+  it("RV-15: accepts 500, 501, and full 150x12 + 500-note workspaces through POST /api/:h/practice while preserving real analytics counts and complete exclusions", async () => {
+    const api = await app(false);
+    const h = "rv15" + randomUUID().slice(0, 8);
+    const pCandidate = mkProb(8200, "A", 1400, ["math"]);
+    const nowMs = Math.floor(NOW * 1000);
+
+    // Build a valid max-scale 150-session x 12-item + 500-note workspace where
+    // every item has a recent "Math / formula" mistake (1,800 events!).
+    const sessions: WorkspaceV2["sessions"] = [];
+    for (let s = 0; s < 150; s++) {
+      const items: WorkspaceV2["sessions"][number]["items"] = [];
+      for (let i = 0; i < 12; i++) {
+        items.push({
+          p: {
+            contestId: 2000 + s,
+            index: String.fromCharCode(65 + i),
+            name: `P ${s}-${i}`,
+            rating: 1400,
+            tags: ["math"],
+          },
+          role: "Core",
+          eventId: `evt-${s}-${i}`,
+          outcome: "solved_editorial",
+          done: nowMs - 86_400_000,
+          method: "Editorial",
+          recordedAt: nowMs - 86_400_000,
+          mistake: "Math / formula",
+        });
+      }
+      sessions.push({
+        id: randomUUID(),
+        state: "Completed",
+        created: nowMs - 2 * 86_400_000,
+        started: nowMs - 2 * 86_400_000,
+        ended: nowMs - 86_400_000,
+        settings: baseOpts({ count: 12 }),
+        items,
+      });
+    }
+    const notes: WorkspaceV2["notes"] = {};
+    for (let n = 0; n < 500; n++) {
+      notes[`${4000 + n}/A`] = {
+        p: {
+          contestId: 4000 + n,
+          index: "A",
+          name: `N ${n}`,
+          rating: 1400,
+          tags: ["math"],
+        },
+        note: "",
+        mistake: "Math / formula",
+        assisted: false,
+        stage: 0,
+        due: 0,
+        kind: "bookmark",
+        state: "active",
+        mistakeAt: nowMs - 86_400_000,
+      };
+    }
+    const maxDoc: WorkspaceV2 = { schemaVersion: 2, notes, sessions };
+
+    // Analytics retains exact uncapped count (1,800 + 500 = 2,300)
+    const intel = computeMistakeIntelligence(maxDoc, nowMs);
+    expect(
+      intel.byCategory.find((c) => c.category === "Math / formula")?.totalCount,
+    ).toBe(2300);
+
+    // Ranking summary saturates cleanly at 500 while exclusions remain complete (1,800 completedIds)
+    const signals = buildPracticeSignals(maxDoc, nowMs);
+    expect(signals.feedbackProfile.mistakeCounts?.["Math / formula"]).toBe(
+      MAX_FEEDBACK_MISTAKE_COUNT,
+    );
+    expect(feedbackProfileSchema.safeParse(signals.feedbackProfile).success).toBe(
+      true,
+    );
+    expect(signals.exclusions.completedIds).toHaveLength(1800);
+
+    // Also verify boundary counts 500 and 501
+    const doc500: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes,
+      sessions: [],
+    };
+    expect(
+      buildPracticeSignals(doc500, nowMs).feedbackProfile.mistakeCounts?.[
+        "Math / formula"
+      ],
+    ).toBe(500);
+    const doc501: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes,
+      sessions: [
+        {
+          ...sessions[0],
+          items: [sessions[0].items[0]],
+        },
+      ],
+    };
+    expect(
+      buildPracticeSignals(doc501, nowMs).feedbackProfile.mistakeCounts?.[
+        "Math / formula"
+      ],
+    ).toBe(500);
+
+    try {
+      await sql`insert into profiles(handle,state,info,updated,progress) values(${h},'complete',${sql.json({ handle: h, rating: 1400 })},now(),1)`;
+      await sql`insert into problems(key,data,catalog) values(${JSON.stringify([8200, "A"])},${sql.json(pCandidate)},true) on conflict(key) do update set data=excluded.data,catalog=true`;
+      invalidateCatalogCache();
+
+      const postRes = await api.inject({
+        method: "POST",
+        url: `/api/${h}/practice`,
+        payload: {
+          options: baseOpts({ mode: "Balanced", count: 1 }),
+          feedback: signals.legacyFeedback,
+          feedbackProfile: signals.feedbackProfile,
+          exclusions: signals.exclusions,
+        },
+      });
+      expect(postRes.statusCode).toBe(200);
+      expect(postRes.json().items.map((i: { p: Problem }) => problemId(i.p))).toContain(
+        "8200/A",
+      );
+    } finally {
+      await sql`delete from profiles where handle=${h}`;
+      await sql`delete from problems where key=${JSON.stringify([8200, "A"])}`;
+      await api.close();
+    }
+  });
+});
+
+describe("Checkpoint C regressions (RV-13, RV-17)", () => {
+  it("RV-13: excludes Interactive Bulls and Cows (753/B & 753/C), conflicting metadata, unknown/missing types across modes, and requires positive interactive opt-in", () => {
+    const bullsB: Problem = {
+      contestId: 753,
+      index: "B",
+      name: "Interactive Bulls and Cows (Easy)",
+      type: "PROGRAMMING",
+      rating: 1600,
+      tags: ["brute force", "constructive algorithms", "implementation"],
+    };
+    const bullsC: Problem = {
+      contestId: 753,
+      index: "C",
+      name: "Interactive Bulls and Cows (Hard)",
+      type: "PROGRAMMING",
+      rating: 2100,
+      tags: ["brute force", "constructive algorithms", "implementation", "interactive"],
+    };
+    const unknownType: Problem = mkProb(9101, "A", 1600, ["dp"], "OTHER");
+    const emptyType: Problem = mkProb(9102, "A", 1600, ["dp"], "");
+    const missingType: Problem = mkProb(9103, "A", 1600, ["dp"], null);
+    const specialProb: Problem = mkProb(9104, "A", 1600, ["dp", "*special"], "PROGRAMMING");
+    const gymProb: Problem = mkProb(100500, "A", 1600, ["dp"], "PROGRAMMING");
+    const interactiveQuestion: Problem = {
+      contestId: 9105,
+      index: "A",
+      name: "Interactive Quiz",
+      type: "QUESTION",
+      rating: 1600,
+      tags: ["interactive"],
+    };
+    const interactiveUntyped: Problem = {
+      contestId: 9106,
+      index: "A",
+      name: "Interactive Untyped",
+      rating: 1600,
+      tags: ["interactive"],
+    };
+    const cleanOrdinary: Problem = mkProb(9107, "A", 1600, ["implementation"], "PROGRAMMING");
+
+    expect(hasInteractiveCue(bullsB)).toBe(true);
+    expect(hasInteractiveCue(bullsC)).toBe(true);
+    expect(classifyProblemFormat(bullsB)).toBe("interactive");
+    expect(classifyProblemFormat(bullsC)).toBe("interactive");
+    expect(classifyProblemFormat(unknownType)).toBe("non_programming");
+    expect(classifyProblemFormat(emptyType)).toBe("non_programming");
+    expect(classifyProblemFormat(missingType)).toBe("legacy_untyped");
+    expect(classifyProblemFormat(interactiveQuestion)).toBe("non_programming");
+
+    // Balanced, Weak topics, Progression, Speed must exclude 753/B, 753/C, unknown/missing types, special, gym
+    const allMixed = [
+      bullsB,
+      bullsC,
+      unknownType,
+      emptyType,
+      missingType,
+      specialProb,
+      gymProb,
+      interactiveQuestion,
+      interactiveUntyped,
+      cleanOrdinary,
+    ];
+    for (const mode of ["Balanced", "Weak topics", "Progression", "Speed"] as const) {
+      const r = recommendV2([], allMixed, 1600, mode, NOW, {
+        options: baseOpts({ mode, count: 8, minutes: 180 }),
+      });
+      expect(r.items.map((x) => problemId(x.p))).toEqual(["9107/A"]);
+    }
+
+    // Full-catalog Retry with sole WA on 753/B and no opt-in MUST NOT return 753/B!
+    const retryRows: Sub[] = [
+      mkSub(1, bullsB, { verdict: "WRONG_ANSWER", ageDays: 5 }),
+      mkSub(2, bullsC, { verdict: "WRONG_ANSWER", ageDays: 5 }),
+      mkSub(3, missingType, { verdict: "WRONG_ANSWER", ageDays: 5 }),
+    ];
+    const retryNoOptIn = recommendV2(retryRows, [bullsB, bullsC, missingType], 1600, "Retry", NOW, {
+      options: baseOpts({ mode: "Retry", count: 5 }),
+    });
+    expect(retryNoOptIn.items).toEqual([]);
+
+    // Upsolve with official contest WA on 753/B without opt-in MUST NOT return 753/B!
+    const upsolveRows: Sub[] = [
+      mkSub(10, bullsB, { verdict: "WRONG_ANSWER", participantType: "CONTESTANT", ageDays: 3 }),
+    ];
+    const upsolveNoOptIn = recommendV2(upsolveRows, [bullsB], 1600, "Upsolve", NOW, {
+      options: baseOpts({ mode: "Upsolve", count: 5 }),
+    });
+    expect(upsolveNoOptIn.items).toEqual([]);
+
+    // Conflicting metadata across observed submission vs catalog preserves disqualifiers!
+    const catalogCleanMask: Problem = {
+      contestId: 753,
+      index: "B",
+      name: "Bulls and Cows",
+      type: "PROGRAMMING",
+      rating: 1600,
+      tags: ["brute force"],
+    };
+    const observedInteractiveSub = mkSub(20, bullsB, {
+      verdict: "WRONG_ANSWER",
+      ageDays: 5,
+    });
+    const conflictRes = recommendV2(
+      [observedInteractiveSub],
+      [catalogCleanMask],
+      1600,
+      "Balanced",
+      NOW,
+      { options: baseOpts({ mode: "Balanced", count: 2 }) },
+    );
+    expect(conflictRes.items).toEqual([]);
+
+    const observedQuestion = mkSub(
+      21,
+      mkProb(9108, "A", 1600, ["dp"], "QUESTION"),
+      { verdict: "WRONG_ANSWER", ageDays: 5 },
+    );
+    const catalogClaimsProg = mkProb(9108, "A", 1600, ["dp"], "PROGRAMMING");
+    const conflictTypeRes = recommendV2(
+      [observedQuestion],
+      [catalogClaimsProg],
+      1600,
+      "Balanced",
+      NOW,
+      { options: baseOpts({ mode: "Balanced", count: 2 }) },
+    );
+    expect(conflictTypeRes.items).toEqual([]);
+
+    // Positive opt-in via topic="interactive" admits 753/B and 753/C (verified PROGRAMMING),
+    // but STILL excludes QUESTION and untyped interactive rows!
+    const topicOptIn = recommendV2([], allMixed, 1800, "Balanced", NOW, {
+      options: baseOpts({ mode: "Balanced", topic: "interactive", count: 5 }),
+    });
+    expect(topicOptIn.items.map((x) => problemId(x.p)).sort()).toEqual([
+      "753/B",
+      "753/C",
+    ]);
+
+    // Positive opt-in via includeInteractive=true allows Retry on 753/B
+    const retryOptIn = recommendV2(retryRows, [bullsB, bullsC], 1600, "Retry", NOW, {
+      options: baseOpts({ mode: "Retry", count: 2 }),
+      includeInteractive: true,
+    });
+    expect(retryOptIn.items.map((x) => problemId(x.p))).toContain("753/B");
+
+    // All-untyped legacy catalog quarantines conservatively with diagnostic explanation
+    const legacyOnly = recommendV2([], [missingType], 1600, "Balanced", NOW, {
+      options: baseOpts({ mode: "Balanced", count: 2 }),
+    });
+    expect(legacyOnly.items).toEqual([]);
+    expect(legacyOnly.diagnostics.legacyUntypedCatalogCount).toBe(1);
+    expect(legacyOnly.diagnostics.explanation).toMatch(/quarantined|refresh/i);
+  });
+
+  it("RV-17: afterDifficultyWindow matches actual slot, primary tag, and tier eligibility and covers all returned items", () => {
+    // 1. Exact RV-17 reproduction: no history, rating 1600, Balanced count 2, Auto, candidates 1600 and 2200
+    const p1600 = mkProb(9201, "A", 1600, ["greedy"], "PROGRAMMING");
+    const p2200 = mkProb(9202, "B", 2200, ["math"], "PROGRAMMING");
+    const rampRes = recommendV2([], [p1600, p2200], 1600, "Balanced", NOW, {
+      options: baseOpts({ mode: "Balanced", count: 2, minutes: 90 }),
+    });
+    expect(rampRes.items.map((x) => problemId(x.p))).toEqual(["9201/A", "9202/B"]);
+    expect(rampRes.diagnostics.afterDifficultyWindow).toBe(2);
+    expect(rampRes.diagnostics.afterDifficultyWindow).toBeGreaterThanOrEqual(
+      rampRes.items.length,
+    );
+
+    // 2. Topic-specific shift in Weak topics: weak dp proficiency (~1300) vs global ~1900 -> 900 dp candidate is within topic aim ±500
+    const rows: Sub[] = [];
+    let sid = 1;
+    for (let i = 0; i < 16; i++) {
+      rows.push(
+        mkSub(sid++, mkProb(9300 + i, "C", 1900, ["greedy"]), {
+          verdict: "OK",
+          ageDays: i + 1,
+        }),
+      );
+    }
+    for (let i = 0; i < 8; i++) {
+      rows.push(
+        mkSub(sid++, mkProb(9400 + i, "C", 1400, ["dp"]), {
+          verdict: i < 2 ? "OK" : "WRONG_ANSWER",
+          ageDays: i + 1,
+        }),
+      );
+    }
+    const lowDp = mkProb(9501, "A", 1200, ["dp"], "PROGRAMMING");
+    const weakRes = recommendV2(rows, [lowDp], 1900, "Weak topics", NOW, {
+      options: baseOpts({ mode: "Weak topics", count: 2, fresh: true }),
+    });
+    expect(weakRes.target).toBeGreaterThanOrEqual(1800);
+    expect(weakRes.items.map((x) => problemId(x.p))).toEqual(["9501/A"]);
+    expect(weakRes.diagnostics.afterDifficultyWindow).toBe(1);
+    expect(weakRes.diagnostics.afterDifficultyWindow).toBeGreaterThanOrEqual(
+      weakRes.items.length,
+    );
+
+    // 3. Partial pool & later tiers (Upsolve virtual Tier 2 with far rating 2600, allowAutoWindow: false)
+    const farVirtual = mkProb(9601, "E", 2600, ["graphs"], "PROGRAMMING");
+    const upRes = recommendV2(
+      [
+        mkSub(99, farVirtual, {
+          verdict: "WRONG_ANSWER",
+          participantType: "VIRTUAL",
+          ageDays: 4,
+        }),
+      ],
+      [farVirtual],
+      1400,
+      "Upsolve",
+      NOW,
+      { options: baseOpts({ mode: "Upsolve", count: 3 }) },
+    );
+    expect(upRes.items).toHaveLength(1);
+    expect(upRes.diagnostics.afterDifficultyWindow).toBe(1);
+    expect(upRes.diagnostics.afterDifficultyWindow).toBeGreaterThanOrEqual(
+      upRes.items.length,
+    );
   });
 });

@@ -10,6 +10,7 @@ const sub: Sub = {
     contestId: 1,
     index: "A",
     name: "Fixture",
+    type: "PROGRAMMING",
     rating: 900,
     tags: ["math"],
   },

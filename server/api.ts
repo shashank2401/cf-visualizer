@@ -447,6 +447,9 @@ export async function app(
       if (s.state !== "complete")
         return reply.code(409).send({ error: "Wait for complete history." });
       const catalog = await cachedCatalog();
+      if (catalog.some((p) => p.type === undefined && p.rating != null)) {
+        wake?.();
+      }
       return recommendV2(await history(h), catalog, s.info?.rating, mode);
     },
   );
@@ -459,13 +462,21 @@ export async function app(
     async (req, reply) => {
       const { h } = params.parse(req.params);
       reply.header("Cache-Control", "private, no-store");
-      const { options, exposure, feedback, feedbackProfile, exclusions } = z
+      const {
+        options,
+        exposure,
+        feedback,
+        feedbackProfile,
+        exclusions,
+        includeInteractive,
+      } = z
         .object({
           options: settings,
           exposure: z.array(z.string().max(24)).max(200).optional(),
           feedback: z.number().finite().min(-1).max(1).optional(),
           feedbackProfile: feedbackProfileSchema.optional(),
           exclusions: practiceExclusions.optional(),
+          includeInteractive: z.boolean().optional(),
         })
         .strict()
         .parse(req.body);
@@ -473,6 +484,9 @@ export async function app(
       if (s.state !== "complete")
         return reply.code(409).send({ error: "Wait for complete history." });
       const catalog = await cachedCatalog();
+      if (catalog.some((p) => p.type === undefined && p.rating != null)) {
+        wake?.();
+      }
       try {
         return recommendV2(
           await history(h),
@@ -486,6 +500,7 @@ export async function app(
             feedback,
             feedbackProfile,
             exclusions,
+            includeInteractive,
           },
         );
       } catch (e) {

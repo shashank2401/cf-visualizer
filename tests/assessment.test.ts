@@ -649,4 +649,128 @@ describe("Milestone 2 — Mathematical skill assessment (V2)", () => {
     expect(recencyWeight(100000)).toBeCloseTo(0.2, 4);
     expect(5 * recencyWeight(100000)).toBeCloseTo(recencyWeight(0), 4);
   });
+
+  it("RV-18: handles exact fractional mass thresholds (2, 3, 8) and 0.25 staleness boundary without IEEE-754 drift", () => {
+    const sixTags = ["dp", "graphs", "greedy", "math", "trees", "strings"];
+    const sevenTags = [...sixTags, "sortings"];
+
+    // 1. Exact RV-18 reproduction: 18 distinct rated misses at exact asOf with 6 unique tags
+    // Mathematically 18 * (1/6) = 3.0 -> MUST reach moderate confidence (not low!)
+    const exact3Rows: Sub[] = Array.from({ length: 18 }, (_, i) =>
+      makeSub(i + 1, {
+        contestId: 8000 + i,
+        index: "A",
+        rating: 1500,
+        tags: sixTags,
+        verdict: "WRONG_ANSWER",
+        creationTimeSeconds: AS_OF,
+      }),
+    );
+    const resExact3 = assessSkills(exact3Rows, 1500, AS_OF);
+    const dpExact3 = resExact3.topics.find((t) => t.tag === "dp")!;
+    expect(dpExact3.n).toBe(18);
+    expect(dpExact3.evidenceMass).toBeCloseTo(3, 12);
+    expect(dpExact3.confidence).toBe("moderate");
+
+    // Just below 3: 18 problems 1 day old -> 18 * (1/6) * 2^(-1/180) < 3 -> MUST stay low
+    const below3Rows: Sub[] = Array.from({ length: 18 }, (_, i) =>
+      makeSub(100 + i, {
+        contestId: 8100 + i,
+        index: "A",
+        rating: 1500,
+        tags: sixTags,
+        verdict: "WRONG_ANSWER",
+        creationTimeSeconds: AS_OF - DAY,
+      }),
+    );
+    const resBelow3 = assessSkills(below3Rows, 1500, AS_OF);
+    expect(resBelow3.topics.find((t) => t.tag === "dp")!.confidence).toBe("low");
+
+    // 2. Exact 2.0 in-zone mass with 1/6 shares (12 problems * 1/6 = 2.0 -> zone bottleneck supported!)
+    const exact2ZoneRows: Sub[] = [
+      // 12 in-zone misses (rating 1500, 6 tags -> zoneMass = 2.0) + 6 out-of-zone misses (rating 2000, 6 tags -> total evidenceMass = 3.0)
+      ...Array.from({ length: 12 }, (_, i) =>
+        makeSub(200 + i, {
+          contestId: 8200 + i,
+          index: "A",
+          rating: 1500,
+          tags: sixTags,
+          verdict: "WRONG_ANSWER",
+          creationTimeSeconds: AS_OF,
+        }),
+      ),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSub(250 + i, {
+          contestId: 8250 + i,
+          index: "A",
+          rating: 2000,
+          tags: sixTags,
+          verdict: "WRONG_ANSWER",
+          creationTimeSeconds: AS_OF,
+        }),
+      ),
+      // Add strong unrelated solves in math-free tag so userProficiency stays ~1600 and residual in zone is <= -0.12
+      ...Array.from({ length: 12 }, (_, i) =>
+        makeSub(280 + i, {
+          contestId: 8280 + i,
+          index: "A",
+          rating: 1700,
+          tags: ["binary search"],
+          verdict: "OK",
+          creationTimeSeconds: AS_OF,
+        }),
+      ),
+    ];
+    const resExact2 = assessSkills(exact2ZoneRows, 1600, AS_OF);
+    const dpZone = resExact2.topics.find((t) => t.tag === "dp")!;
+    expect(dpZone.targetZone.mass).toBeCloseTo(2, 12);
+    expect(dpZone.targetZone.bottleneck).toBe(true);
+
+    // Just below 2.0 in-zone mass: 11 in-zone * 1/6 = 1.833 < 2 -> bottleneck must be false
+    const below2ZoneRows = exact2ZoneRows.filter((r) => r.id !== 200);
+    const resBelow2 = assessSkills(below2ZoneRows, 1600, AS_OF);
+    expect(resBelow2.topics.find((t) => t.tag === "dp")!.targetZone.bottleneck).toBe(
+      false,
+    );
+
+    // 3. Exact 8.0 mass with 1/7 shares (56 problems * 1/7 = 8.0, mixed outcomes so curvatureScale <= 115) -> high confidence!
+    const exact8Rows: Sub[] = Array.from({ length: 56 }, (_, i) =>
+      makeSub(400 + i, {
+        contestId: 8400 + i,
+        index: "A",
+        rating: 1500,
+        tags: sevenTags,
+        verdict: i % 2 === 0 ? "OK" : "WRONG_ANSWER",
+        creationTimeSeconds: AS_OF,
+      }),
+    );
+    const resExact8 = assessSkills(exact8Rows, 1500, AS_OF);
+    const dpExact8 = resExact8.topics.find((t) => t.tag === "dp")!;
+    expect(dpExact8.evidenceMass).toBeCloseTo(8, 12);
+    expect(dpExact8.curvatureScale).not.toBeNull();
+    expect(dpExact8.curvatureScale!).toBeLessThanOrEqual(115);
+    expect(dpExact8.confidence).toBe("high");
+
+    // Just below 8.0 (55 * 1/7 = 7.857 < 8) -> moderate (not high)
+    const below8Rows = exact8Rows.slice(0, 55);
+    const resBelow8 = assessSkills(below8Rows, 1500, AS_OF);
+    expect(resBelow8.topics.find((t) => t.tag === "dp")!.confidence).toBe(
+      "moderate",
+    );
+
+    // Above 8.0 (57 * 1/7 = 8.143 > 8) -> high
+    const above8Rows = [
+      ...exact8Rows,
+      makeSub(499, {
+        contestId: 8499,
+        index: "A",
+        rating: 1500,
+        tags: sevenTags,
+        verdict: "OK",
+        creationTimeSeconds: AS_OF,
+      }),
+    ];
+    const resAbove8 = assessSkills(above8Rows, 1500, AS_OF);
+    expect(resAbove8.topics.find((t) => t.tag === "dp")!.confidence).toBe("high");
+  });
 });

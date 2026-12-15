@@ -9,6 +9,7 @@ export function sample(id: number): Sub {
       contestId: id,
       index: "A",
       name: "Example",
+      type: "PROGRAMMING",
       rating: 1200,
       tags: ["dp"],
     },

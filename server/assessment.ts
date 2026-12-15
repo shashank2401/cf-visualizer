@@ -403,12 +403,40 @@ type RatedObservation = {
   practiceOutcome: number | null;
 };
 
+type CompSum = { sum: number; comp: number };
+
+function newCompSum(): CompSum {
+  return { sum: 0, comp: 0 };
+}
+
+function addComp(s: CompSum, x: number): void {
+  const t = s.sum + x;
+  if (Math.abs(s.sum) >= Math.abs(x)) {
+    s.comp += s.sum - t + x;
+  } else {
+    s.comp += x - t + s.sum;
+  }
+  s.sum = t;
+}
+
+function valComp(s: CompSum): number {
+  return s.sum + s.comp;
+}
+
+// RV-18: Scale-aware tolerance for inclusive mass gates (eliminates IEEE-754
+// rounding drift on repeated 1/k tag shares without rounding proficiency).
+const MASS_EPS = 1e-12;
+
+function meetsMass(value: number, threshold: number): boolean {
+  return value + MASS_EPS * Math.max(1, Math.abs(threshold)) >= threshold;
+}
+
 type TopicAccumulator = {
   n: number;
   wins: number;
   firstTry: number;
-  evidenceMass: number;
-  recentMass90d: number;
+  evidenceMass: CompSum;
+  recentMass90d: CompSum;
   recentCount90d: number;
   minAgeDays: number;
   sumDifficulty: number;
@@ -420,7 +448,7 @@ type TopicAccumulator = {
   >;
   zoneCount: number;
   zoneWins: number;
-  zoneMass: number;
+  zoneMass: CompSum;
   zoneEntries: Array<{ difficulty: number; weight: number; outcome: number }>;
   recentEntries: Array<{ difficulty: number; weight: number; outcome: number }>;
   earlierEntries: Array<{ difficulty: number; weight: number; outcome: number }>;
@@ -519,14 +547,18 @@ function shrunkResidual(
   scale: number,
   priorMass: number,
 ): { mass: number; residual: number | null } {
-  let mass = 0;
-  let sum = 0;
+  const massAcc = newCompSum();
+  const sumAcc = newCompSum();
   for (const e of entries) {
-    mass += e.weight;
-    sum += e.weight * (e.outcome - stableLogistic(e.difficulty - center, scale));
+    addComp(massAcc, e.weight);
+    addComp(
+      sumAcc,
+      e.weight * (e.outcome - stableLogistic(e.difficulty - center, scale)),
+    );
   }
+  const mass = valComp(massAcc);
   if (mass <= 0) return { mass: 0, residual: null };
-  return { mass, residual: sum / (mass + priorMass) };
+  return { mass, residual: valComp(sumAcc) / (mass + priorMass) };
 }
 
 export function assessSkills(
@@ -728,9 +760,9 @@ export function assessSkills(
 
   // Global user proficiency fit (grouped by exact difficulty)
   const globalBuckets = new Map<number, DifficultyBucket>();
-  let userEvidenceMass = 0;
+  const userEvidenceMassAcc = newCompSum();
   for (const o of observations) {
-    userEvidenceMass += o.wProblem;
+    addComp(userEvidenceMassAcc, o.wProblem);
     const b = globalBuckets.get(o.difficulty);
     if (b) {
       b.sumW += o.wProblem;
@@ -743,6 +775,7 @@ export function assessSkills(
       });
     }
   }
+  const userEvidenceMass = valComp(userEvidenceMassAcc);
 
   const globalFit = solveProficiency(
     [...globalBuckets.values()],
@@ -770,8 +803,8 @@ export function assessSkills(
           n: 0,
           wins: 0,
           firstTry: 0,
-          evidenceMass: 0,
-          recentMass90d: 0,
+          evidenceMass: newCompSum(),
+          recentMass90d: newCompSum(),
           recentCount90d: 0,
           minAgeDays: Infinity,
           sumDifficulty: 0,
@@ -780,7 +813,7 @@ export function assessSkills(
           bands200: new Map(),
           zoneCount: 0,
           zoneWins: 0,
-          zoneMass: 0,
+          zoneMass: newCompSum(),
           zoneEntries: [],
           recentEntries: [],
           earlierEntries: [],
@@ -802,9 +835,9 @@ export function assessSkills(
         acc.sumSolvedDifficulty += o.difficulty;
       }
       if (o.firstTry) acc.firstTry++;
-      acc.evidenceMass += w;
+      addComp(acc.evidenceMass, w);
       if (o.recent90d) {
-        acc.recentMass90d += w;
+        addComp(acc.recentMass90d, w);
         acc.recentCount90d++;
         acc.recentEntries.push({
           difficulty: o.difficulty,
@@ -851,7 +884,7 @@ export function assessSkills(
       if (inZone) {
         acc.zoneCount++;
         if (o.solved) acc.zoneWins++;
-        acc.zoneMass += w;
+        addComp(acc.zoneMass, w);
         acc.zoneEntries.push({
           difficulty: o.difficulty,
           weight: w,
@@ -890,6 +923,10 @@ export function assessSkills(
 
   const topics: TopicAssessmentV2[] = [];
   for (const [tag, acc] of accMap) {
+    const evidenceMass = valComp(acc.evidenceMass);
+    const recentMass90d = valComp(acc.recentMass90d);
+    const zoneMass = valComp(acc.zoneMass);
+
     const fit = solveProficiency(
       [...acc.buckets.values()],
       userProficiency,
@@ -904,12 +941,12 @@ export function assessSkills(
         : null;
 
     const confidence: ConfidenceTierV2 =
-      acc.evidenceMass >= 8 &&
+      meetsMass(evidenceMass, 8) &&
       acc.n >= 10 &&
       fit.curvatureScale != null &&
       fit.curvatureScale <= 115
         ? "high"
-        : acc.evidenceMass >= 3 && acc.n >= 4
+        : meetsMass(evidenceMass, 3) && acc.n >= 4
           ? "moderate"
           : "low";
 
@@ -920,7 +957,8 @@ export function assessSkills(
     const stale =
       supported &&
       ((lastAttemptDays != null && lastAttemptDays > 90) ||
-        acc.recentMass90d / acc.evidenceMass < 0.25);
+        recentMass90d + MASS_EPS * Math.max(1, evidenceMass) <
+          0.25 * evidenceMass);
 
     const zoneRes = shrunkResidual(
       acc.zoneEntries,
@@ -928,7 +966,7 @@ export function assessSkills(
       cfg.scale,
       cfg.zonePriorMass,
     );
-    const zoneSupported = acc.zoneCount >= 3 && acc.zoneMass >= 2;
+    const zoneSupported = acc.zoneCount >= 3 && meetsMass(zoneMass, 2);
     const bottleneck =
       zoneSupported && zoneRes.residual != null && zoneRes.residual <= -0.12;
     const mildZoneLag =
@@ -981,8 +1019,8 @@ export function assessSkills(
     if (
       acc.recentEntries.length >= 2 &&
       acc.earlierEntries.length >= 2 &&
-      recentSplit.mass >= 2 &&
-      earlierSplit.mass >= 2 &&
+      meetsMass(recentSplit.mass, 2) &&
+      meetsMass(earlierSplit.mass, 2) &&
       recentSplit.residual != null &&
       earlierSplit.residual != null
     ) {
@@ -1006,8 +1044,8 @@ export function assessSkills(
     const contestSupported =
       acc.contexts.official.n >= 3 &&
       acc.contexts.practice.n >= 3 &&
-      officialSplit.mass >= 2 &&
-      practiceSplit.mass >= 2 &&
+      meetsMass(officialSplit.mass, 2) &&
+      meetsMass(practiceSplit.mass, 2) &&
       officialSplit.residual != null &&
       practiceSplit.residual != null;
     const contestDiff = contestSupported
@@ -1030,8 +1068,8 @@ export function assessSkills(
       wins: acc.wins,
       firstTry: acc.firstTry,
       solveRate: acc.wins / acc.n,
-      evidenceMass: acc.evidenceMass,
-      recentMass90d: acc.recentMass90d,
+      evidenceMass,
+      recentMass90d,
       recentCount90d: acc.recentCount90d,
       lastAttemptDays,
       meanAttemptedDifficulty: acc.sumDifficulty / acc.n,
@@ -1052,7 +1090,7 @@ export function assessSkills(
         max: zoneMax,
         count: acc.zoneCount,
         wins: acc.zoneWins,
-        mass: acc.zoneMass,
+        mass: zoneMass,
         residual: zoneRes.residual,
         bottleneck,
       },

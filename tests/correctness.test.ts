@@ -19,6 +19,7 @@ function sub(id: number, overrides: Partial<Sub> = {}): Sub {
       contestId: 100 + id,
       index: "A",
       name: `P${id}`,
+      type: "PROGRAMMING",
       rating: 1200,
       tags: ["dp"],
     },
@@ -32,11 +33,12 @@ function sub(id: number, overrides: Partial<Sub> = {}): Sub {
 describe("AUD-09 explicit difficulty bounds in recommend()", () => {
   it("honors explicit min/max outside target ± 400 and anchors aims inside the requested range", () => {
     const pool: Problem[] = [
-      { contestId: 2001, index: "A", name: "Hard1", rating: 1800, tags: ["dp"] },
+      { contestId: 2001, index: "A", name: "Hard1", type: "PROGRAMMING", rating: 1800, tags: ["dp"] },
       {
         contestId: 2002,
         index: "A",
         name: "Hard2",
+        type: "PROGRAMMING",
         rating: 1900,
         tags: ["graphs"],
       },
@@ -44,6 +46,7 @@ describe("AUD-09 explicit difficulty bounds in recommend()", () => {
         contestId: 2003,
         index: "A",
         name: "Hard3",
+        type: "PROGRAMMING",
         rating: 2000,
         tags: ["math"],
       },
@@ -73,12 +76,12 @@ describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversi
       sub(1, { verdict: "OK" }),
       sub(2, {
         verdict: "WRONG_ANSWER",
-        problem: { contestId: 102, index: "A", name: "P2", rating: 1200, tags: ["dp"] },
+        problem: { contestId: 102, index: "A", name: "P2", type: "PROGRAMMING", rating: 1200, tags: ["dp"] },
       }),
       sub(3, {
         creationTimeSeconds: nowSec - 2 * 86400 + 60,
         verdict: "OK",
-        problem: { contestId: 102, index: "A", name: "P2", rating: 1200, tags: ["dp"] },
+        problem: { contestId: 102, index: "A", name: "P2", type: "PROGRAMMING", rating: 1200, tags: ["dp"] },
       }),
       sub(4, { verdict: "WRONG_ANSWER" }),
       sub(5, { verdict: "WRONG_ANSWER" }),
@@ -89,12 +92,13 @@ describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversi
     expect(dpNear?.score).toBe(-2);
 
     const pool: Problem[] = [
-      { contestId: 3001, index: "A", name: "WeakDP", rating: 1200, tags: ["dp"] },
-      { contestId: 3002, index: "A", name: "Untagged", rating: 1200, tags: [] },
+      { contestId: 3001, index: "A", name: "WeakDP", type: "PROGRAMMING", rating: 1200, tags: ["dp"] },
+      { contestId: 3002, index: "A", name: "Untagged", type: "PROGRAMMING", rating: 1200, tags: [] },
       {
         contestId: 3003,
         index: "A",
         name: "UnseenFFT",
+        type: "PROGRAMMING",
         rating: 1200,
         tags: ["fft"],
       },
@@ -133,8 +137,8 @@ describe("AUD-10 weak-topic thresholds, unseen scoring, and topic-filter diversi
 
     // Explicit options.topic uses requested topic in explanation and does not penalize pure-topic problems
     const dpOnlyPool: Problem[] = [
-      { contestId: 4001, index: "A", name: "PureDP1", rating: 1200, tags: ["dp"] },
-      { contestId: 4002, index: "A", name: "PureDP2", rating: 1200, tags: ["dp"] },
+      { contestId: 4001, index: "A", name: "PureDP1", type: "PROGRAMMING", rating: 1200, tags: ["dp"] },
+      { contestId: 4002, index: "A", name: "PureDP2", type: "PROGRAMMING", rating: 1200, tags: ["dp"] },
     ];
     const topicRecs = recommend(weakHist, dpOnlyPool, 1200, "Balanced", nowSec, {
       mode: "Balanced",
@@ -227,6 +231,7 @@ describe("AUD-11 adaptive feedback preservation and dead-zone elimination", () =
       contestId: 5000 + i,
       index: "A",
       name: `R${r}`,
+      type: "PROGRAMMING",
       rating: r,
       tags: ["math"],
     }));
@@ -342,7 +347,7 @@ describe("AUD-14 through AUD-16 low-severity correctness & hardening fixes", () 
 
     const dup = sub(99, {
       verdict: "WRONG_ANSWER",
-      problem: { contestId: 5001, index: "A", name: "Dup", rating: 1200, tags: ["math"] },
+      problem: { contestId: 5001, index: "A", name: "Dup", type: "PROGRAMMING", rating: 1200, tags: ["math"] },
     });
     const rec = recommend([dup, dup, dup], [], 1200, "Retry", nowSec);
     expect(rec[0].summary).toContain("1 previous submissions");
@@ -351,6 +356,7 @@ describe("AUD-14 through AUD-16 low-severity correctness & hardening fixes", () 
       contestId: 6000 + i,
       index: "A",
       name: `R${r}`,
+      type: "PROGRAMMING",
       rating: r,
       tags: [`t${i}`],
     }));

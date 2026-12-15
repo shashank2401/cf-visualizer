@@ -213,8 +213,16 @@ export function createWorker(
           await db`delete from refresh_rows r using profiles p where p.handle=r.handle and p.state in ('complete','failed')`;
           await db`delete from signins where expires<=now()`;
           await db`delete from sessions where expires<=now()`;
-          const [fresh] =
-            await db`select updated from catalog_sync where updated>now()-interval '24 hours'`;
+          const [fresh] = await db`
+            select updated from catalog_sync
+            where updated>now()-interval '24 hours'
+              and not exists (
+                select 1 from problems
+                where catalog = true
+                  and (data->>'type') is null
+                  and (data->>'rating') is not null
+                limit 1
+              )`;
           if (!fresh) {
             stage = "catalog";
             try {
@@ -226,8 +234,42 @@ export function createWorker(
               if (signal.aborted) throw e;
               // A failing catalog must not schedule itself indefinitely.
               if (e instanceof CooldownError) {
+                const pause = Math.max(
+                  deadline,
+                  await getCooldownUntil(db),
+                  e.until,
+                );
+                await setCooldownUntil(pause, db);
                 check = Date.now() + nextCatalogDelay(++failures);
-                throw e;
+                throw new CooldownError(pause);
+              }
+              if (
+                e instanceof TransientUpstreamError &&
+                (e.status === 429 || e.status === 503)
+              ) {
+                // RV-14: Apply the same monotone persisted 10s minimum shared cooldown
+                // as profile retries, preserving any longer upstream deadline and
+                // parking without holding the DB connection.
+                const pause = Math.max(
+                  deadline,
+                  await getCooldownUntil(db),
+                  Date.now() + 10_000,
+                );
+                await setCooldownUntil(pause, db);
+                report({
+                  event: "cooldown",
+                  stage,
+                  status: e.status,
+                  until: pause,
+                });
+                report({
+                  event: "catalog-failed",
+                  stage,
+                  status: e.status,
+                  attempt: ++failures,
+                });
+                check = Date.now() + nextCatalogDelay(failures);
+                throw new CooldownError(pause);
               }
               report({ event: "catalog-failed", stage, attempt: ++failures });
             }

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookmarkCheck,
@@ -1233,6 +1233,8 @@ export default function Training({
                 key={location.search}
                 h={h}
                 doc={doc}
+                publicVersion={version}
+                workspaceVersion={snapshot.version}
                 v1Locked={v1Locked}
                 mutate={mutate}
                 select={select}
@@ -1253,12 +1255,16 @@ export default function Training({
 function Generator({
   h,
   doc,
+  publicVersion,
+  workspaceVersion,
   v1Locked,
   mutate,
   select,
 }: {
   h: string;
   doc: Workspace;
+  publicVersion: string;
+  workspaceVersion: number;
   v1Locked: boolean;
   mutate: (build: () => Workspace) => Promise<SaveOutcome>;
   select: (id: string) => void;
@@ -1270,31 +1276,74 @@ function Generator({
     ...(drill.topic ? { mode: "Balanced" as const } : {}),
     ...drill,
   });
+  const [signalEpoch] = useState(() => Date.now());
+  const relevantInputKey = useMemo(() => {
+    try {
+      const sig = buildPracticeSignals(doc, signalEpoch);
+      return JSON.stringify({
+        publicVersion,
+        exclusions: sig.exclusions,
+        feedbackProfile: sig.feedbackProfile,
+        legacyFeedback: sig.legacyFeedback,
+      });
+    } catch {
+      return `${publicVersion}:${workspaceVersion}`;
+    }
+  }, [doc, publicVersion, workspaceVersion, signalEpoch]);
+
   const request = useRef<AbortController | null>(null);
+  const latestInputKeyRef = useRef(relevantInputKey);
+  const resultBindingRef = useRef<string | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const [result, show] = useState<Result>();
   const [message, tell] = useState("");
+  const [staleNotice, setStaleNotice] = useState("");
   const [reveal, toggle] = useState(false);
   const [revealedItems, setRevealedItems] = useState<Record<string, boolean>>(
     {},
   );
   const [loading, setLoading] = useState(false);
 
+  // RV-11: Invalidate previews and abort/ignore late generation responses
+  // whenever relevant workspace signals or the public snapshot change.
+  useEffect(() => {
+    if (latestInputKeyRef.current === relevantInputKey) return;
+    latestInputKeyRef.current = relevantInputKey;
+    if (request.current) {
+      request.current.abort();
+      request.current = null;
+      setLoading(false);
+    }
+    if (resultBindingRef.current !== null) {
+      resultBindingRef.current = null;
+      show(undefined);
+      setStaleNotice(
+        "Your workspace or public history changed. The previous preview was cleared — generate again to refresh recommendations.",
+      );
+    }
+  }, [relevantInputKey]);
+
   function change(fields: Partial<Options>) {
     request.current?.abort();
+    request.current = null;
+    resultBindingRef.current = null;
     setLoading(false);
     configure({ ...options, ...fields });
     show(undefined);
     tell("");
+    setStaleNotice("");
   }
 
   async function generate(overrideOptions?: Options) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    const capturedInputKey = relevantInputKey;
     const activeOptions = overrideOptions ?? options;
     setLoading(true);
     tell("");
+    setStaleNotice("");
+    resultBindingRef.current = null;
     show(undefined);
     toggle(false);
     setRevealedItems({});
@@ -1315,11 +1364,28 @@ function Generator({
       });
       const data = await res.json();
       if (!res.ok) throw Error(data.error);
-      if (!controller.signal.aborted) show(data);
+      if (
+        !controller.signal.aborted &&
+        latestInputKeyRef.current === capturedInputKey
+      ) {
+        resultBindingRef.current = capturedInputKey;
+        show(data);
+      }
     } catch (e) {
-      if (!controller.signal.aborted) tell((e as Error).message);
+      if (
+        !controller.signal.aborted &&
+        latestInputKeyRef.current === capturedInputKey
+      ) {
+        tell((e as Error).message);
+      }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (
+        !controller.signal.aborted &&
+        request.current === controller
+      ) {
+        request.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -1331,6 +1397,41 @@ function Generator({
 
   async function plan() {
     if (!result) return;
+    if (resultBindingRef.current !== latestInputKeyRef.current) {
+      resultBindingRef.current = null;
+      show(undefined);
+      tell(
+        "Your workspace or public history changed since this preview was generated. Generate a fresh session before saving.",
+      );
+      return;
+    }
+    // RV-11 defense-in-depth: recheck current workspace exclusions right before saving.
+    try {
+      const { exclusions } = buildPracticeSignals(doc);
+      const completedSet = new Set(exclusions.completedIds);
+      const openSet = new Set(exclusions.openIds);
+      const attemptedSet = new Set(exclusions.attemptedIds ?? []);
+      const blocked = result.items
+        .map((i) => i.p.contestId + "/" + i.p.index)
+        .filter(
+          (pid) =>
+            completedSet.has(pid) ||
+            openSet.has(pid) ||
+            (options.fresh && attemptedSet.has(pid)),
+        );
+      if (blocked.length > 0) {
+        resultBindingRef.current = null;
+        show(undefined);
+        tell(
+          `Cannot save stale preview: ${blocked.join(", ")} ${blocked.length === 1 ? "is" : "are"} now excluded by your workspace. Generate a fresh session.`,
+        );
+        return;
+      }
+    } catch (e) {
+      tell((e as Error).message || "Unable to verify exclusions before saving.");
+      return;
+    }
+
     const s = {
       id: crypto.randomUUID(),
       created: Date.now(),
@@ -1358,6 +1459,7 @@ function Generator({
       return { ...base, settings: options, sessions: [s, ...base.sessions] };
     });
     if (res.ok) {
+      resultBindingRef.current = null;
       select(s.id);
       show(undefined);
     }
@@ -1494,6 +1596,14 @@ function Generator({
             relaxed silently.
           </p>
 
+          {staleNotice && (
+            <div
+              role="status"
+              className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-fg"
+            >
+              {staleNotice}
+            </div>
+          )}
           {message && <ErrorState message={message} />}
         </CardContent>
       </Card>

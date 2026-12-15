@@ -35,6 +35,15 @@ async function routeBuiltAssets(page: Page) {
   await page.route(/\/(?:favicon|vite)\.svg$/, (route) =>
     route.fulfill({ path: "dist" + new URL(route.request().url()).pathname }),
   );
+  await page.route(
+    (url) =>
+      url.origin === "http://127.0.0.1:3187" &&
+      !url.pathname.startsWith("/api/") &&
+      !url.pathname.startsWith("/fixture/") &&
+      !url.pathname.startsWith("/assets/") &&
+      !url.pathname.endsWith(".svg"),
+    (route) => route.fulfill({ path: "dist/index.html" }),
+  );
 }
 
 async function routeMockPublicProfile(page: Page, handle: string) {
