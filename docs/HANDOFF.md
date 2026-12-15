@@ -19,6 +19,19 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
+## Training V2 · Release acceptance
+
+See [release acceptance](TRAINING_V2_RELEASE_ACCEPTANCE.md) for the final
+finding matrix, production gates and rollout order. Application `6b85891` and
+test checkpoint `4354ebf` supersede the earlier remediation tip. Verification
+passed locally with 108 Vitest tests, 27 Chromium workflows, both real bundle
+orders and an isolated mixed-format restore. Browsers without Web Locks can
+read guest workspaces but cannot save guest changes safely.
+
+Next verify Actions on the report SHA. Keep production unchanged pending
+separate approval, a protected production restore drill and the operator
+checks in the report. Stage 1 uses explicit 0. Stage 2 needs separate approval.
+
 ## Training V2 · Release Remediation (RV-01–RV-18)
 
 Completed on `training-v2` on top of the independent release review (`9747676`,
