@@ -431,7 +431,10 @@ async function withGuestLock<T>(handle: string, fn: () => T): Promise<T> {
   if (locks && typeof locks.request === "function") {
     return locks.request("cf-guest-work:" + handle.toLowerCase(), () => fn());
   }
-  return fn();
+  // A second tab can pass both snapshot checks before either tab writes.
+  throw Error(
+    "Guest changes were not saved. This browser lacks Web Locks for safe saving across tabs. Copy your draft before leaving or use a supported browser.",
+  );
 }
 
 export async function writeGuestWorkspace(params: {

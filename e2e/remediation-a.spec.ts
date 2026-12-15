@@ -503,3 +503,31 @@ test("RV-05: detects distinct active sessions on import and lets user resolve ex
   expect(cloudActive.items[0].outcome).toBe("solved_independent");
   void cloudSessionId;
 });
+
+test("RV-01: guest saves without Web Locks preserve storage and the draft", async ({ page }) => {
+  await routeBuiltAssets(page);
+  await routeMockPublicProfile(page, "lockless");
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "locks", { value: undefined });
+  });
+  await page.goto("/");
+  const before = await page.evaluate((p) => {
+    localStorage["cf-training-handle"] = "lockless";
+    localStorage["cf-work:lockless"] = JSON.stringify({
+      notes: { "1/A": { p, note: "original", mistake: "Other", assisted: false, stage: 0, due: 0 } },
+      sessions: [],
+    });
+    return localStorage["cf-work:lockless"];
+  }, sampleProblem);
+  await page.goto("/training/revision");
+  const journal = page.getByLabel("Mistake journal");
+  await journal.fill("unsaved");
+  await page.getByRole("button", { name: "Save note" }).click();
+  await expect(page.getByRole("alert")).toContainText("Web Locks");
+  await expect(journal).toHaveValue("unsaved");
+  expect(await page.evaluate(() => [
+    localStorage.getItem("cf-work:lockless"),
+    localStorage.getItem("cf-work-v2:lockless"),
+    localStorage.getItem("cf-work-v2-meta:lockless"),
+  ])).toEqual([before, null, null]);
+});
