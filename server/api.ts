@@ -1,5 +1,6 @@
 import {
   ExclusionBudgetError,
+  MAX_PRACTICE_BYTES,
   feedbackProfileSchema,
   practiceExclusions,
   settings,
@@ -456,7 +457,7 @@ export async function app(
   api.post(
     "/api/:h/practice",
     {
-      bodyLimit: 65536,
+      bodyLimit: MAX_PRACTICE_BYTES,
       config: { rateLimit: { max: 24, timeWindow: "1 minute" } },
     },
     async (req, reply) => {

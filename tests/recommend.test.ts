@@ -10,6 +10,8 @@ import {
   buildPracticeSignals,
   ExclusionBudgetError,
   feedbackProfileSchema,
+  practiceRequestBody,
+  workspace,
   MAX_FEEDBACK_MISTAKE_COUNT,
   type Options,
   type Workspace,
@@ -690,6 +692,35 @@ describe("Milestone 3 — /api/:h/practice HTTP contract & fail-closed exclusion
       expect(postRes.json().items.map((i: { p: Problem }) => problemId(i.p))).toContain(
         "8200/A",
       );
+
+      // Combine 100 unresolved items with 2,200 completions and 40 tags.
+      const dense = structuredClone(maxDoc);
+      dense.sessions.flatMap((s) => s.items).forEach((item, i) => {
+        item.p.contestId = 10000 + i;
+        item.p.index = i < 1580 ? "A1" : "A12";
+        item.p.tags = ["combinatorics" + (i % 20), "implementation" + (i % 21)];
+        if (i < 100) {
+          item.outcome = "attempted_stuck";
+          delete item.done;
+          delete item.method;
+        }
+      });
+      for (const note of Object.values(dense.notes)) note.everCompleted = true;
+      const combined = buildPracticeSignals(workspace.parse(dense), nowMs);
+      const options = baseOpts({ mode: "Balanced", count: 1 });
+      expect(Buffer.byteLength(JSON.stringify(combined.exclusions))).toBe(47_988);
+      expect(Buffer.byteLength(JSON.stringify(combined))).toBeGreaterThan(65_536);
+      const body = practiceRequestBody(options, combined);
+      expect(Buffer.byteLength(body)).toBeLessThanOrEqual(65_536);
+      expect(JSON.parse(body).exclusions).toEqual(combined.exclusions);
+      expect(JSON.parse(body).feedbackProfile.stuckItems).toHaveLength(100);
+      const response = await api.inject({
+        method: "POST",
+        url: `/api/${h}/practice`,
+        headers: { "content-type": "application/json" },
+        payload: body,
+      });
+      expect(response.statusCode).toBe(200);
     } finally {
       await sql`delete from profiles where handle=${h}`;
       await sql`delete from problems where key=${JSON.stringify([8200, "A"])}`;

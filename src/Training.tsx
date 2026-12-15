@@ -54,6 +54,7 @@ import {
   buildPracticeSignals,
   documentSchemaVersion,
   mergeGuest,
+  practiceRequestBody,
   upgradeToV2,
   workspaceV1,
   type Options,
@@ -1337,19 +1338,13 @@ function Generator({
     toggle(false);
     setRevealedItems({});
     try {
-      const { exclusions, feedbackProfile, legacyFeedback } =
-        buildPracticeSignals(doc);
+      const signals = buildPracticeSignals(doc);
       const res = await fetch("/api/" + h + "/practice", {
         method: "POST",
         signal: controller.signal,
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          options: activeOptions,
-          feedback: legacyFeedback,
-          feedbackProfile,
-          exclusions,
-        }),
+        body: practiceRequestBody(activeOptions, signals),
       });
       const data = await res.json();
       if (!res.ok) throw Error(data.error);

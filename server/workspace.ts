@@ -899,3 +899,33 @@ export function buildPracticeSignals(
     legacyFeedback: computeFeedback(doc),
   };
 }
+
+export const MAX_PRACTICE_BYTES = 65_536;
+
+// Only ranking hints are optional. Never shorten exclusions or stuck evidence
+// to fit the HTTP body budget, even when every workspace quota is full.
+export function practiceRequestBody(
+  options: Options,
+  signals: ReturnType<typeof buildPracticeSignals>,
+): string {
+  const { exclusions, legacyFeedback: feedback } = signals;
+  const feedbackProfile = { ...signals.feedbackProfile };
+  const encode = () => JSON.stringify({ options, feedback, feedbackProfile, exclusions });
+  const encoder = new TextEncoder();
+  const full = encode();
+  let excess = encoder.encode(full).length - MAX_PRACTICE_BYTES;
+  if (excess <= 0) return full;
+
+  const recent = feedbackProfile.recentExposure ?? [];
+  let keep = recent.length;
+  while (excess > 0 && keep > 0) {
+    excess -= encoder.encode(JSON.stringify(recent[--keep])).length + (keep ? 1 : 0);
+  }
+  feedbackProfile.recentExposure = recent.slice(0, keep);
+  if (excess > 0) {
+    // Long multi-byte tag names can exhaust the remaining optional budget.
+    feedbackProfile.byTag = {};
+    delete feedbackProfile.byTagSupport;
+  }
+  return encode();
+}
