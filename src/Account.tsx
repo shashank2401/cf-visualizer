@@ -195,19 +195,20 @@ export function AccountMenu() {
     <>
       <Button
         size="sm"
-        variant={user ? "default" : "default"}
+        aria-label={user ? "Account" : "Guest"}
+        className="max-lg:px-2"
         onClick={() => setOpen(true)}
       >
         <UserRound className="h-3.5 w-3.5 text-muted" />
-        <span>{user ? "Account" : "Guest"}</span>
+        <span className="hidden lg:inline">{user ? "Account" : "Guest"}</span>
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent aria-label="Personal workspace">
           <DialogHeader>
-            <div className="flex items-center gap-2 text-xs font-mono text-muted mb-1">
+            <div className="flex items-center gap-2 eyebrow mb-1">
               <BrandMark className="h-4 w-4" />
-              <span>CF INTELLIGENCE</span>
+              <span>CF Intelligence</span>
             </div>
             <DialogTitle>
               {user
@@ -219,7 +220,7 @@ export function AccountMenu() {
             <DialogDescription>
               {user
                 ? "Sign-in protects your account. It does not verify ownership of a Codeforces handle. Your preferred profile is only a suggestion."
-                : "Sign in to sync your practice sessions, mistake journal, and revision schedule across devices. Public analytics stay open to everyone."}
+                : "Sign in for a private workspace, or keep practicing on this device."}
             </DialogDescription>
           </DialogHeader>
 
@@ -242,6 +243,11 @@ export function AccountMenu() {
 
           {!user ? (
             <div className="mt-5 space-y-3">
+              <ul className="hero-wash space-y-2 p-4 text-sm">
+                <li>✓&ensp;Sync sessions across devices</li>
+                <li>✓&ensp;Keep your journal and review schedule</li>
+                <li>✓&ensp;Export your data as JSON anytime</li>
+              </ul>
               {failed && (
                 <div
                   role="alert"
@@ -334,9 +340,7 @@ export function AccountMenu() {
               </form>
 
               <div className="border-t border-border pt-4">
-                <div className="mb-2.5 font-mono text-[11px] font-medium uppercase tracking-wider text-muted">
-                  Sessions & Data
-                </div>
+                <div className="mb-2.5 eyebrow">Sessions & Data</div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" onClick={() => send("logout", "POST")}>
                     <LogOut className="h-3.5 w-3.5 text-muted" />

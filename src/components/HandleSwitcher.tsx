@@ -3,7 +3,6 @@ import { ArrowRight, GitCompareArrows, History, Search } from "lucide-react";
 import {
   getRecentHandles,
   isValidHandle,
-  navigate,
   recordRecentHandle,
 } from "../lib/utils";
 import {
@@ -33,11 +32,15 @@ export function HandleSwitcher({
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((prev) => !prev);
+        openDialog();
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("cf-search", openDialog);
+    return () => {
+      window.removeEventListener("cf-search", openDialog);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [enableShortcut]);
 
   function openDialog() {
@@ -60,9 +63,9 @@ export function HandleSwitcher({
     setQuery("");
     setError("");
     if (mode === "compare" && currentHandle) {
-      navigate("/compare/" + currentHandle + "/" + clean);
+      location.assign("/compare/" + currentHandle + "/" + clean);
     } else {
-      navigate("/u/" + clean);
+      location.assign("/u/" + clean);
     }
   }
 
@@ -74,21 +77,19 @@ export function HandleSwitcher({
         type="button"
         onClick={openDialog}
         aria-label="Explore a public profile"
-        className="flex h-8 w-full max-w-[260px] items-center justify-between gap-2 rounded-md border border-border bg-surface/70 px-2.5 text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface hover:text-fg cursor-pointer"
+        className="flex h-8 max-lg:w-8 max-lg:px-2 max-lg:border-transparent max-lg:bg-transparent items-center justify-between gap-2 rounded-md border border-border bg-surface/70 px-2.5 text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface hover:text-fg cursor-pointer"
       >
         <span className="flex items-center gap-2 truncate">
           <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
-          <span className="truncate">
-            {currentHandle ? `Explore handle…` : "Search handle…"}
-          </span>
+          <span className="hidden lg:inline">Search or jump…</span>
         </span>
-        <kbd className="hidden rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-subtle sm:inline-block">
+        <kbd className="hidden rounded border border-border bg-card px-1.5 py-0.5  text-[10px] text-subtle lg:inline-block">
           ⌘K
         </kbd>
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="p-0 overflow-hidden">
+        <DialogContent className="p-0 overflow-auto">
           <DialogHeader className="sr-only">
             <DialogTitle>Explore a public profile</DialogTitle>
             <DialogDescription>
@@ -134,9 +135,9 @@ export function HandleSwitcher({
                 >
                   <span className="flex items-center gap-2">
                     <ArrowRight className="h-3.5 w-3.5" />
-                    Analyze <span className="font-mono">{trimmed}</span>
+                    Analyze <span className="">{trimmed}</span>
                   </span>
-                  <span className="font-mono text-[10px]">Enter</span>
+                  <span className=" text-[10px]">Enter</span>
                 </button>
                 {currentHandle &&
                   currentHandle.toLowerCase() !== trimmed.toLowerCase() && (
@@ -147,21 +148,29 @@ export function HandleSwitcher({
                     >
                       <span className="flex items-center gap-2">
                         <GitCompareArrows className="h-3.5 w-3.5 text-muted" />
-                        Compare{" "}
-                        <span className="font-mono">
+                        Compare <span className="">
                           {currentHandle}
-                        </span> vs <span className="font-mono">{trimmed}</span>
+                        </span> vs <span className="">{trimmed}</span>
                       </span>
                     </button>
                   )}
               </div>
             )}
 
+            <div className="mb-2 grid grid-cols-2 gap-1">
+              {["Today", "Practice", "Revision", "Progress"].map((label, i) => (
+                <a
+                  className="rounded-lg bg-surface p-2.5 text-xs font-medium hover:text-accent"
+                  key={label}
+                  href={i ? "/training/" + label.toLowerCase() : "/training"}
+                >
+                  {label}
+                </a>
+              ))}
+            </div>
             {recent.length > 0 && (
               <div className="mb-2">
-                <div className="px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-wider text-subtle">
-                  Recent handles
-                </div>
+                <div className="px-2.5 py-1 eyebrow">Recent handles</div>
                 <div className="space-y-0.5">
                   {recent.map((name) => (
                     <button
@@ -170,7 +179,7 @@ export function HandleSwitcher({
                       onClick={() => go(name)}
                       className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-fg transition-colors hover:bg-surface cursor-pointer"
                     >
-                      <span className="flex items-center gap-2 font-mono">
+                      <span className="flex items-center gap-2 ">
                         <History className="h-3.5 w-3.5 text-subtle" />
                         {name}
                       </span>
@@ -184,16 +193,14 @@ export function HandleSwitcher({
             )}
 
             <div>
-              <div className="px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-wider text-subtle">
-                Public profiles
-              </div>
+              <div className="px-2.5 py-1 eyebrow">Public profiles</div>
               <div className="flex flex-wrap gap-1.5 px-2 py-1.5">
                 {SAMPLE_HANDLES.map((name) => (
                   <button
                     key={name}
                     type="button"
                     onClick={() => go(name)}
-                    className="rounded-md border border-border bg-surface px-2.5 py-1 font-mono text-xs text-fg transition-colors hover:border-border-strong hover:bg-card cursor-pointer"
+                    className="rounded-md border border-border bg-surface px-2.5 py-1  text-xs text-fg transition-colors hover:border-border-strong hover:bg-card cursor-pointer"
                   >
                     {name}
                   </button>

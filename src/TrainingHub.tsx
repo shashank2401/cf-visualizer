@@ -1,18 +1,17 @@
 import { useContext, useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, Moon, Sun } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import {
-  AccountMenu,
   guestHandleKey,
   Identity,
   privateRequest,
   useTrainingHandle,
 } from "./Account";
-import { BrandMark } from "./components/BrandMark";
+import { AppShell } from "./components/AppShell";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { ErrorState } from "./components/ui/state";
-import { cn, isValidHandle, navigate } from "./lib/utils";
+import { isValidHandle } from "./lib/utils";
 import { syncMessage, useProfile } from "./data";
 import {
   drillOptions,
@@ -108,9 +107,9 @@ function ChooseHandle({
   }
 
   return (
-    <Card className="mx-auto max-w-xl">
+    <Card className="mx-auto max-w-xl sm:mt-12 hero-wash p-2">
       <CardHeader>
-        <CardTitle>
+        <CardTitle className="text-xl">
           {current ? "Switch training handle" : "Choose your training handle"}
         </CardTitle>
       </CardHeader>
@@ -123,8 +122,8 @@ function ChooseHandle({
           </p>
         )}
         <p className="text-muted">
-          Practice uses this handle’s public rating, submissions and acceptance
-          evidence. Ownership is unverified.{" "}
+          We use public activity to tailor practice. Choosing a handle doesn’t
+          verify ownership.{" "}
           {user
             ? "Sign-in protects your private workspace across devices."
             : "Guest training stays in this browser and is visible to anyone using it."}
@@ -235,46 +234,6 @@ function ActiveTraining({ h, section }: { h: string; section: Section }) {
   const ready = data?.state === "complete";
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            {sections[section]}
-          </h1>
-          <p className="mt-1 text-sm text-muted">
-            Training with <strong className="font-mono text-fg">{h}</strong> ·
-            Unverified public handle
-          </p>
-        </div>
-        <Button asChild size="sm">
-          <a href={trainingPath(section) + "?switch=1"}>Switch handle</a>
-        </Button>
-      </div>
-      <nav
-        aria-label="My Training"
-        className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-surface p-1 sm:grid-cols-4"
-      >
-        {(Object.keys(sections) as Section[]).map((key) => (
-          <a
-            key={key}
-            href={trainingPath(key)}
-            aria-current={section === key ? "page" : undefined}
-            onClick={(e) => {
-              if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                navigate(trainingPath(key));
-              }
-            }}
-            className={cn(
-              "rounded-md px-1 py-2 text-center text-xs font-medium sm:text-sm",
-              section === key
-                ? "bg-accent-soft text-accent"
-                : "text-muted hover:bg-card hover:text-fg",
-            )}
-          >
-            {sections[key]}
-          </a>
-        ))}
-      </nav>
       {error && (
         <ErrorState message={error.message} onRetry={() => location.reload()} />
       )}
@@ -343,61 +302,29 @@ export default function TrainingHub({
     }
   }, [legacy, h, destination]);
   return (
-    <div className="min-h-screen bg-bg text-fg">
-      <header className="border-b border-border bg-surface">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6">
-          <a href="/" className="flex items-center gap-2 text-sm font-semibold">
-            <BrandMark className="h-5 w-5" />
-            <span className="hidden sm:inline">CF Intelligence</span>
-            <span className="text-accent">My Training</span>
-          </a>
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" asChild>
-              <a href={h ? "/u/" + h : "/"}>
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Explore
-              </a>
-            </Button>
-            <AccountMenu />
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label="Toggle theme"
-              onClick={toggleTheme}
-            >
-              {dark ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </Button>
-          </div>
-        </div>
-      </header>
-      <main className="mx-auto max-w-5xl space-y-4 px-3 py-6 sm:px-6">
-        {!session ? (
-          <p role="status">
-            Checking workspace access…{" "}
-            <Button size="xs" onClick={() => location.reload()}>
-              Retry
-            </Button>
-          </p>
-        ) : !h || mismatch || params.get("switch") === "1" ? (
-          <ChooseHandle
-            key={[h, session.user?.trainingVersion, suggestion].join("/")}
-            current={h}
-            suggestion={suggestion}
-            destination={destination}
-            mismatch={mismatch}
-          />
-        ) : (
-          <ActiveTraining
-            key={[h, session.user?.trainingVersion].join("/")}
-            h={h}
-            section={section}
-          />
-        )}
-      </main>
-    </div>
+    <AppShell dark={dark} toggleTheme={toggleTheme} section={section}>
+      {!session ? (
+        <p role="status">
+          Checking workspace access…{" "}
+          <Button size="xs" onClick={() => location.reload()}>
+            Retry
+          </Button>
+        </p>
+      ) : !h || mismatch || params.get("switch") === "1" ? (
+        <ChooseHandle
+          key={[h, session.user?.trainingVersion, suggestion].join("/")}
+          current={h}
+          suggestion={suggestion}
+          destination={destination}
+          mismatch={mismatch}
+        />
+      ) : (
+        <ActiveTraining
+          key={[h, session.user?.trainingVersion].join("/")}
+          h={h}
+          section={section}
+        />
+      )}
+    </AppShell>
   );
 }

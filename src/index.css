@@ -266,3 +266,26 @@
     outline-offset: -2px;
   }
 }
+.rail-link,
+.dock-link {
+  @apply relative flex items-center whitespace-nowrap text-muted font-medium hover:bg-card hover:text-fg;
+}
+.rail-link {
+  @apply rounded-lg px-3 gap-3 text-[13px] min-h-9;
+}
+.dock-link {
+  @apply flex-1 flex-col justify-center gap-1 h-14 text-[11px];
+}
+.rail-link[aria-current],
+.dock-link[aria-current] {
+  @apply text-accent font-semibold;
+}
+.rail-link[aria-current] {
+  @apply bg-accent-soft;
+}
+.indicator {
+  @apply ml-auto rounded-md px-1.5 text-xs font-semibold;
+}
+.dock-link .indicator {
+  @apply absolute top-1 right-1 bg-card;
+}

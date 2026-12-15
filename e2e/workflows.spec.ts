@@ -90,9 +90,9 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await page.getByLabel("Codeforces handle").fill("sample");
   await page.getByRole("button", { name: "Analyze" }).click();
   await expect(page.getByText("Unique solves", { exact: true })).toBeVisible();
-  await page.locator("nav").getByText("skills").click();
+  await page.getByRole("link", { name: "Skill Map" }).click();
   await expect(page.getByText("Low evidence", { exact: true })).toBeVisible();
-  await page.locator("nav").getByText("contests").click();
+  await page.getByRole("link", { name: "Contests", exact: true }).click();
   await expect(page.getByText(/1 failed/)).toBeVisible();
   await enterPractice(page);
   await page.getByText("Generate session").click();
@@ -103,7 +103,7 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await page.reload();
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Check bounds");
   await page.getByRole("link", { name: "Explore", exact: true }).click();
-  await page.locator("nav").getByText("compare").click();
+  await page.getByRole("link", { name: "Compare", exact: true }).click();
   await page.getByLabel("Peer handle").fill("second");
   await page.getByText("Compare profiles").click();
   await expect(page.getByText("0 shared rated contests")).toBeVisible();
@@ -112,8 +112,9 @@ test("mobile history and theme", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/u/sample/submissions");
   await expect(
-    page.locator("td").filter({ hasText: "WRONG_ANSWER" }),
+    page.locator("td").filter({ hasText: "Wrong Answer" }),
   ).toBeAttached();
+  await page.getByLabel("Open navigation").click();
   await page.getByLabel("Toggle theme").click();
   await expect(page.locator("[data-theme]")).toHaveAttribute(
     "data-theme",
@@ -141,6 +142,7 @@ test("uses date boundaries, hides tags and resumes training", async ({
   page,
 }) => {
   await page.goto("/u/sample");
+  await page.getByRole("button", { name: "Filters" }).click();
   await page.getByLabel("Timezone").click();
   await page.getByLabel("Search timezone").fill("Kolkata");
   await page.getByRole("option", { name: /Kolkata/ }).click();
@@ -649,7 +651,9 @@ test("M5 full adaptive learning loop: Generate -> Save -> Start -> Outcome -> Wr
   await expect(
     page.getByRole("dialog", { name: "Session wrap-up" }),
   ).toBeVisible();
-  await page.getByLabel("Wrap-up mistake 1").selectOption("Incorrect algorithm");
+  await page
+    .getByLabel("Wrap-up mistake 1")
+    .selectOption("Incorrect algorithm");
   await page.getByLabel("Wrap-up takeaway 1").fill("Check base case");
   await page.getByRole("button", { name: "Confirm & complete" }).click();
   await expect(page.getByText("Completed", { exact: true })).toBeVisible();
@@ -659,7 +663,9 @@ test("M5 full adaptive learning loop: Generate -> Save -> Start -> Outcome -> Wr
   await expect(
     page.getByRole("button", { name: /Upcoming \(1\)/ }),
   ).toBeVisible();
-  await expect(page.getByLabel("Mistake journal")).toHaveValue("Check base case");
+  await expect(page.getByLabel("Mistake journal")).toHaveValue(
+    "Check base case",
+  );
   await page.getByRole("button", { name: /^Good \(/ }).click();
   await expect(page.getByText(/Review history \(1\)/)).toBeVisible();
 

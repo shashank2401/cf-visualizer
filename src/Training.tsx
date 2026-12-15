@@ -1,3 +1,4 @@
+import {WorkspaceIndicators} from "./components/AppShell"
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -471,6 +472,7 @@ export default function Training({
 
   return (
     <div className="space-y-4">
+      <WorkspaceIndicators live={!!activeSession} due={queue.counts.dueRevisions}/>
       {/* Workspace Storage & 7d Activity Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
         <div className="flex items-start gap-2.5 min-w-0">
