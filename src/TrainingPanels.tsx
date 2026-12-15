@@ -30,6 +30,7 @@ import {
   type WorkspaceSession,
 } from "../server/workspace";
 import { navigate } from "./lib/utils";
+import { topicLabel } from "./components/Readiness";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import {
@@ -394,9 +395,9 @@ export function MistakePatternsPanel({
           <div>
             <CardTitle>Recurring mistake categories</CardTitle>
             <CardDescription>
-              Deduplicated across linked session reflections and journal notes.
-              Last 30d ({mistakes.totalClassifiedRecent} events) vs prior 30d (
-              {mistakes.totalClassifiedPrior} events).
+              {mistakes.totalClassifiedRecent} in the last 30 days, compared
+              with {mistakes.totalClassifiedPrior} in the previous 30. Linked
+              notes and reflections count once.
             </CardDescription>
           </div>
           {mistakes.topDrill && (
@@ -426,8 +427,8 @@ export function MistakePatternsPanel({
                     />
                   </div>
                   <div className="text-xs text-muted">
-                    30d: {row.recentCount} · Prior 30d: {row.priorCount} · All:{" "}
-                    {row.totalCount}
+                    {row.recentCount} in 30 days · {row.priorCount} previously ·{" "}
+                    {row.totalCount} total
                     {row.recentCount > 0 && mistakes.totalClassifiedRecent > 0
                       ? ` · ${Math.round(row.shareRecent * 100)}% of recent`
                       : ""}
@@ -468,8 +469,8 @@ export function MistakePatternsPanel({
           <CardHeader>
             <CardTitle>Where mistakes recur · 60 days</CardTitle>
             <CardDescription>
-              Tag weight is split equally across each problem&apos;s tags so
-              multi-tag problems do not inflate counts.
+              Each problem contributes equally to its tags. The ranking uses
+              these shares.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -481,15 +482,14 @@ export function MistakePatternsPanel({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="outline" className="text-xs">
-                      {pair.topic}
+                      {topicLabel(pair.topic)}
                     </Badge>
                     <span className="font-medium text-fg">{pair.category}</span>
                     <span
                       className="text-xs text-muted"
                       title={pair.weightedCount.toFixed(1) + " weighted"}
                     >
-                      Appeared across
-                      {pair.problemCount} problem
+                      Seen on {pair.problemCount} problem
                       {pair.problemCount === 1 ? "" : "s"}
                     </span>
                   </div>
@@ -498,7 +498,7 @@ export function MistakePatternsPanel({
                     variant="default"
                     onClick={() => navigate(pair.drillPath)}
                   >
-                    Drill {pair.topic}
+                    Drill {topicLabel(pair.topic)}
                     <ArrowRight className="h-3 w-3" />
                   </Button>
                 </div>
