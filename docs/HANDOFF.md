@@ -19,6 +19,13 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
+## Product Experience Redesign · Planning specification
+
+- **Authoritative spec:** [PRODUCT_EXPERIENCE_REDESIGN.md](PRODUCT_EXPERIENCE_REDESIGN.md) on local branch `product-experience-redesign` (branched from `main` at `ad62187`; `main` untouched, no push or deploy performed).
+- **Scope:** Frontend-only product experience redesign unifying Explore and My Training under one `AppShell`, introducing 3-layer progressive disclosure (Insight → Evidence → Model), grouped Skill Map, intent-first Practice builder, streamlined Active Session runner, single-card Focus Review, and refined Light/Dark visual tokens. Zero backend or DB changes; 100% preservation of V1/V2 workspace compatibility and RV-01–RV-18 guards.
+- **Audit evidence & gap:** Full frontend/backend source audit and inspection of checked-in screenshots (`docs/release-*.webp`, `docs/iter-*.png`, `docs/mobile.png`); direct browser requests to `https://cf-intelligence.onrender.com` were blocked at the sandbox proxy (`ERR_TUNNEL_CONNECTION_FAILED`).
+- **Next steps (for Astra, when implementation is approved):** Execute Phases 0–5 in [PRODUCT_EXPERIENCE_REDESIGN.md](PRODUCT_EXPERIENCE_REDESIGN.md#12-prioritized-execution-plan-for-astra) sequentially, validating `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm e2e`, and Light/Dark desktop+mobile screenshots.
+
 ## Training V2 · Release acceptance
 
 See [release acceptance](TRAINING_V2_RELEASE_ACCEPTANCE.md) for the final
