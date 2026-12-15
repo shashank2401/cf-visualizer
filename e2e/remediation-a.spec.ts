@@ -434,7 +434,6 @@ test("RV-05: detects distinct active sessions on import and lets user resolve ex
   await setServerV2Writes(page, "1");
   const subject = randomUUID();
 
-  const cloudSessionId = randomUUID();
   const guestSessionId = randomUUID();
 
   // Login and create an active cloud session with a recorded outcome
@@ -469,6 +468,29 @@ test("RV-05: detects distinct active sessions on import and lets user resolve ex
       },
     ],
   };
+  // The opposite resolution must not abandon the cloud session if the merge fails.
+  const oversized = {
+    ...guestDoc,
+    sessions: [
+      ...guestDoc.sessions,
+      ...Array.from({ length: 149 }, () => ({
+        ...guestDoc.sessions[0], id: randomUUID(), state: "Completed",
+      })),
+    ],
+  };
+  await page.evaluate((doc) => {
+    localStorage.setItem("cf-work-v2:conflictu", JSON.stringify(doc));
+  }, oversized);
+  const snapshot = async () =>
+    (await page.request.get("/api/private/workspace/conflictu")).json();
+  const before = await snapshot();
+  expect(before.document.sessions[0].state).toBe("Active");
+  await page.reload();
+  await page.getByRole("button", { name: "Import guest data" }).click();
+  await page.getByRole("button", { name: /Abandon cloud session/ }).click();
+  await expect(page.getByRole("alert")).toContainText("150-session limit");
+  expect(await snapshot()).toEqual(before);
+
   await page.evaluate((doc) => {
     localStorage.setItem("cf-work-v2:conflictu", JSON.stringify(doc));
   }, guestDoc);
@@ -501,7 +523,6 @@ test("RV-05: detects distinct active sessions on import and lets user resolve ex
   expect(abandonedGuest.items[0].outcome).toBe("attempted_stuck");
   const cloudActive = sessions.find((s) => s.state === "Active")!;
   expect(cloudActive.items[0].outcome).toBe("solved_independent");
-  void cloudSessionId;
 });
 
 test("RV-01: guest saves without Web Locks preserve storage and the draft", async ({ page }) => {

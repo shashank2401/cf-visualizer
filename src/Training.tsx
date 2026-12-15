@@ -53,6 +53,7 @@ import {
   MergeLimitError,
   buildPracticeSignals,
   documentSchemaVersion,
+  mergeGuest,
   upgradeToV2,
   workspaceV1,
   type Options,
@@ -756,44 +757,19 @@ export default function Training({
                   if (!snapshot || !user) return;
                   const conflict = importConflict;
                   setImportConflict(null);
-                  lock(true);
-                  fail("");
-                  try {
-                    const abandonedCloud = abandonActiveSessionPreservingSchema(
-                      snapshot.document,
-                      conflict.cloudActive.id,
-                      Date.now(),
-                    );
-                    const step1 = await privateRequest<Snapshot>(
-                      user,
-                      endpoint,
-                      "PUT",
-                      {
-                        document: abandonedCloud,
-                        version: snapshot.version,
-                        importGuest: false,
-                      },
-                      controller.signal,
-                    );
-                    set(step1);
-                    const step2 = await privateRequest<Snapshot>(
-                      user,
-                      endpoint,
-                      "PUT",
-                      {
-                        document: conflict.guestPayload,
-                        version: step1.version,
-                        importGuest: true,
-                      },
-                      controller.signal,
-                    );
-                    set(step2);
-                    mark(true);
-                  } catch (e) {
-                    fail((e as Error).message);
-                  } finally {
-                    lock(false);
-                  }
+                  // Resolve and merge against the same optimistic snapshot.
+                  // A failed import must leave the cloud session active.
+                  const result = await mutate(() =>
+                    mergeGuest(
+                      abandonActiveSessionPreservingSchema(
+                        snapshot.document,
+                        conflict.cloudActive.id,
+                        Date.now(),
+                      ),
+                      conflict.guestPayload,
+                    ),
+                  );
+                  if (result.ok) mark(true);
                 }}
               >
                 Abandon cloud session (keep outcomes) &amp; keep guest session active
