@@ -1,3 +1,4 @@
+import { Gauge } from "../components/Readiness";
 import { useContext, useState } from "react";
 import {
   Activity,
@@ -87,6 +88,7 @@ export function Landing({
           <div className="flex items-center gap-2">
             <Button
               size="sm"
+              aria-label="Toggle comparison"
               variant={mode === "compare" ? "secondary" : "ghost"}
               onClick={() => {
                 const next = mode === "compare" ? "single" : "compare";
@@ -97,6 +99,14 @@ export function Landing({
               <GitCompareArrows className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Compare</span>
             </Button>
+            {training && (
+              <a
+                className="hidden text-xs text-muted sm:inline"
+                href="/training"
+              >
+                My Training
+              </a>
+            )}
             <AccountMenu />
             <Button
               size="icon"
@@ -118,18 +128,25 @@ export function Landing({
         <section className="grid items-center gap-12 lg:grid-cols-[1.08fr_1fr] lg:gap-14">
           <div className="space-y-6">
             <div className="space-y-3.5">
-              <p className="font-mono text-xs font-medium tracking-wider text-accent uppercase">
-                Codeforces Telemetry &amp; Practice Engine
+              <p className="inline-flex rounded-full bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent">
+                Free · Public Codeforces API · No account required
               </p>
               <h1 className="text-4xl font-semibold tracking-[-0.035em] leading-[1.08] text-fg sm:text-5xl">
-                {mode === "compare"
-                  ? "Compare two profiles side by side."
-                  : "Read your history. Train with precision."}
+                {mode === "compare" ? (
+                  "Compare two Codeforces profiles side by side."
+                ) : (
+                  <>
+                    Know where you’re stuck.{" "}
+                    <span className="text-accent">
+                      Train for your next rating goal.
+                    </span>
+                  </>
+                )}
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-muted sm:text-base">
                 {mode === "compare"
                   ? "Inspect rating trajectories, shared rated contests, solve distributions, and topic depth across two public handles."
-                  : "Turn public Codeforces submissions into reproducible streaks, difficulty-adjusted skill diagnostics, contest timelines, and adaptive practice queues."}
+                  : "Spot the topics holding you back, replay contests and build spoiler-safe practice sets from your Codeforces history."}
               </p>
             </div>
 
@@ -145,7 +162,7 @@ export function Landing({
                       : "text-muted hover:text-fg",
                   )}
                 >
-                  Single profile
+                  One handle
                 </button>
                 <button
                   type="button"
@@ -215,7 +232,7 @@ export function Landing({
               </form>
 
               <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted">
-                <span>Try a public handle:</span>
+                <span>Try a profile</span>
                 {SAMPLES.map((s) => (
                   <a
                     key={s.handle}
@@ -225,7 +242,7 @@ export function Landing({
                       recordRecentHandle(s.handle);
                       navigate("/u/" + s.handle);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[12px] text-fg transition-colors hover:border-border-strong hover:bg-surface"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-xs text-fg transition-colors hover:border-border-strong hover:bg-surface"
                   >
                     <span className={cn("h-1.5 w-1.5 rounded-full", s.dot)} />
                     {s.handle}
@@ -272,7 +289,10 @@ export function Landing({
             </div>
           </div>
 
-          <WorkspacePreview tab={previewTab} onSelectTab={setPreviewTab} />
+          <div className="relative min-w-0">
+            <div className="absolute -inset-y-12 inset-x-0 opacity-25 [background-image:radial-gradient(var(--accent)_1px,transparent_1px)] [background-size:14px_14px]" />
+            <WorkspacePreview tab={previewTab} onSelectTab={setPreviewTab} />
+          </div>
         </section>
 
         <section
@@ -282,18 +302,18 @@ export function Landing({
           {[
             {
               icon: ChartNoAxesCombined,
-              title: "Reproducible public analytics",
-              body: "Deduplicates submissions by ID, separates activity, acceptance, and first-solve streaks, and applies your chosen IANA timezone consistently.",
+              title: "Honest profile analytics",
+              body: "Follow your rating, difficulty curve and three kinds of streaks in your own timezone.",
             },
             {
               icon: Crosshair,
-              title: "Difficulty-adjusted skill index",
-              body: "Compares outcomes against an expected rating curve with statistical shrinkage so sparse topics stay marked as low evidence instead of noise.",
+              title: "Clear topic readiness",
+              body: "See where you struggle by difficulty, and which topics need more attempts to judge.",
             },
             {
               icon: BookOpen,
-              title: "Structured practice & revision",
-              body: "Generates staged sessions around your rating target and time budget, hides tags until revealed, and schedules spaced repetition in 1–30 day intervals.",
+              title: "Structured practice & recall",
+              body: "Set aside time, log mistakes and revisit key ideas before you forget them.",
             },
           ].map((item) => (
             <div key={item.title} className="bg-card p-6">
@@ -334,7 +354,7 @@ function WorkspacePreview({
   onSelectTab: (tab: PreviewTab) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <div className="relative overflow-hidden rounded-2xl border border-border bg-card shadow-[0_25px_80px_-30px_var(--accent)]">
       <div className="flex items-center justify-between gap-2 border-b border-border bg-surface/70 px-3.5 py-2">
         <div className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full border border-border-strong bg-card" />
@@ -344,22 +364,21 @@ function WorkspacePreview({
             /u/shashank2401/{tab}
           </span>
         </div>
-        <span className="font-mono text-[10px] text-subtle">
-          Interface preview
-        </span>
+        <span className="text-xs text-muted">Sample profile</span>
       </div>
 
       <div className="flex items-center gap-1 border-b border-border px-3 py-1.5 text-xs">
         {(
           [
             ["overview", "Overview", Activity],
-            ["skills", "Skill Index", Crosshair],
+            ["skills", "Skill Map", Crosshair],
             ["practice", "Practice", BookOpen],
           ] as const
         ).map(([id, label, Icon]) => (
           <button
             key={id}
             type="button"
+            aria-pressed={tab === id}
             onClick={() => onSelectTab(id)}
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
@@ -381,12 +400,10 @@ function WorkspacePreview({
               {[
                 { label: "Rating", value: "1651", sub: "Expert" },
                 { label: "Unique solves", value: "1,012", sub: "995 rated" },
-                { label: "First-try", value: "57%", sub: "Lifetime" },
+                { label: "Streak", value: "14d", sub: "New solves" },
               ].map((m) => (
                 <div key={m.label} className="bg-card px-3 py-2.5">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                    {m.label}
-                  </div>
+                  <div className="eyebrow">{m.label}</div>
                   <div className="mt-0.5 font-mono text-lg font-semibold text-fg tabular-nums">
                     {m.value}
                   </div>
@@ -402,7 +419,7 @@ function WorkspacePreview({
               </div>
               <svg
                 viewBox="0 0 360 92"
-                className="h-24 w-full"
+                className="h-32 w-full"
                 aria-hidden="true"
               >
                 <defs>
@@ -451,109 +468,61 @@ function WorkspacePreview({
 
             <div className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2 text-xs">
               <span className="text-muted">
-                Timezone-aware streaks · UTC / UTC+3 / IST
+                Next focus · Trees at 1600–1799
               </span>
-              <Badge variant="accent">Live sync</Badge>
+              <Badge variant="accent">Estimated</Badge>
             </div>
           </div>
         )}
 
         {tab === "skills" && (
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between text-[11px] text-muted">
-              <span>Difficulty-adjusted residual vs expected curve</span>
-              <span className="font-mono">Base 1651</span>
-            </div>
+            <p className="eyebrow">Estimated topic readiness · Overall ~1651</p>
             {[
-              {
-                tag: "trees",
-                status: "Below reference",
-                pts: "-5",
-                ratio: "18 / 29",
-                pct: 62,
-                tone: "warning" as const,
-              },
-              {
-                tag: "dp",
-                status: "Near reference",
-                pts: "+1",
-                ratio: "158 / 172",
-                pct: 91,
-                tone: "default" as const,
-              },
-              {
-                tag: "binary search",
-                status: "Above reference",
-                pts: "+4",
-                ratio: "122 / 128",
-                pct: 95,
-                tone: "positive" as const,
-              },
-              {
-                tag: "flows",
-                status: "Low evidence",
-                pts: "—",
-                ratio: "2 / 2",
-                pct: 100,
-                tone: "outline" as const,
-              },
-            ].map((row) => (
+              ["Trees", 1510],
+              ["Dynamic programming", 1545],
+              ["Binary search", 1745],
+            ].map(([tag, n]) => (
               <div
-                key={row.tag}
-                className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface/35 px-3 py-2 text-xs"
+                key={tag}
+                className="space-y-3 rounded-xl bg-surface p-4 text-xs"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-fg">
-                      {row.tag}
-                    </span>
-                    <Badge variant={row.tone}>{row.status}</Badge>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-border">
-                    <div
-                      className="h-full rounded-full bg-accent"
-                      style={{ width: `${row.pct}%` }}
-                    />
-                  </div>
+                <div className="flex items-center justify-between gap-2">
+                  <strong>{tag}</strong>
+                  <span>
+                    ~{n} ({Number(n) > 1651 ? "+" : ""}
+                    {Number(n) - 1651})
+                  </span>
+                  <Badge variant={Number(n) > 1651 ? "positive" : "negative"}>
+                    {Number(n) > 1651 ? "Strength" : "Needs focus"}
+                  </Badge>
                 </div>
-                <div className="text-right font-mono">
-                  <div className="text-xs font-semibold text-fg">
-                    {row.pts} pts
-                  </div>
-                  <div className="text-[11px] text-muted">{row.ratio}</div>
-                </div>
+                <Gauge gap={Number(n) - 1651} />
               </div>
             ))}
           </div>
         )}
-
         {tab === "practice" && (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-[11px] text-muted">
-              <span>Staged Balanced session · 90 min budget</span>
+              <span>Balanced session · 60 min</span>
               <Badge variant="outline">Tags hidden</Badge>
             </div>
             {[
               {
                 role: "Warm-up",
-                rating: 1500,
+                rating: 1400,
                 title: "1945E · Binary Search",
-                note: "Target 1500 · New to this profile",
+                note: "Target 1400 · New to this profile",
               },
               {
-                role: "Consolidate",
+                role: "Target",
                 rating: 1600,
                 title: "1980D · GCD-sequence",
                 note: "Target 1600 · New to this profile",
               },
               {
                 role: "Stretch",
-                rating: 1700,
-                title: "1955F · Unfair Game",
-                note: "Target 1700 · New to this profile",
-              },
-              {
-                role: "Challenge",
                 rating: 1800,
                 title: "1932F · Feed Cats",
                 note: "Target 1800 · 1 previous submission",
@@ -565,7 +534,7 @@ function WorkspacePreview({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10px] uppercase tracking-wider text-accent">
+                    <span className="font-semibold text-accent">
                       {slot.role}
                     </span>
                     <span className="font-mono text-[11px] text-muted">
@@ -577,8 +546,8 @@ function WorkspacePreview({
                   </div>
                   <div className="text-[11px] text-muted">{slot.note}</div>
                 </div>
-                <span className="shrink-0 rounded border border-border bg-card px-2 py-1 font-mono text-[10px] text-muted">
-                  + Save
+                <span className="shrink-0 rounded border border-border bg-card px-2 py-1 text-xs text-muted">
+                  Tags hidden
                 </span>
               </div>
             ))}

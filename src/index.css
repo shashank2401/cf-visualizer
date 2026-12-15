@@ -146,7 +146,7 @@
   font-size: 11px;
 }
 .recharts-cartesian-axis-tick-value {
-  fill: var(--chart-axis);
+  fill: var(--chart-axis) !important;
 }
 .recharts-cartesian-axis-line,
 .recharts-cartesian-axis-tick-line {

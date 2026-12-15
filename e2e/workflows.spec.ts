@@ -115,7 +115,7 @@ test("mobile history and theme", async ({ page }) => {
     page.locator("td").filter({ hasText: "Wrong Answer" }),
   ).toBeAttached();
   await page.getByLabel("Open navigation").click();
-  await page.getByLabel("Toggle theme").click();
+  await page.getByRole("dialog").getByLabel("Toggle theme").click();
   await expect(page.locator("[data-theme]")).toHaveAttribute(
     "data-theme",
     "dark",
@@ -165,9 +165,9 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
   page,
 }) => {
   await page.goto("/u/sample/skills");
-  await page.getByRole("button", { name: "Read the model" }).click();
+  await page.getByRole("button", { name: "How estimates work" }).click();
   await expect(page.getByText(/shrinkage with 8 neutral/)).toBeVisible();
-  await page.getByRole("button", { name: /math/ }).click();
+  await page.getByRole("button", { name: /math/i }).click();
   await expect(page.getByText(/Official vs Practice/i)).toBeVisible();
 
   // Ctrl+K HandleSwitcher opens a single dialog and switches handle cleanly
@@ -481,6 +481,7 @@ test("switches guest workspaces on mobile and preserves legacy notes and drafts"
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     375,
   );
+  await page.getByLabel("Open navigation").click();
   await page.getByRole("link", { name: "Switch handle" }).click();
   await page.getByLabel("Codeforces training handle").fill("second");
   await page.getByRole("button", { name: "Confirm switch" }).click();

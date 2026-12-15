@@ -6,6 +6,7 @@ import {
   CartesianGrid,
   Cell,
   ReferenceArea,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -50,7 +51,12 @@ function RatingTooltip({
   handles,
 }: {
   active?: boolean;
-  payload?: { name?: string; value?: number; color?: string; payload?: RatingPoint }[];
+  payload?: {
+    name?: string;
+    value?: number;
+    color?: string;
+    payload?: RatingPoint;
+  }[];
   label?: number;
   date: (s: number) => string;
   handles: (string | undefined)[];
@@ -93,7 +99,9 @@ function RatingTooltip({
       </div>
       {point?.delta != null && !handles[1] && (
         <div className="mt-1.5 flex items-center justify-between gap-3 border-t border-border pt-1 font-mono text-[11px]">
-          <span className="text-muted">Rank #{point.rank}</span>
+          <span className="text-muted">
+            Rank #{point.rank} · {(point[0] ?? 0) - point.delta} → {point[0]}
+          </span>
           <span
             className={
               point.delta > 0
@@ -169,23 +177,37 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
       if (b.rating === "Unrated") return -1;
       return Number(a.rating) - Number(b.rating);
     });
+  const rating = d.status.info?.rating;
+  const rated = levels.filter((l) => l.rating !== "Unrated");
+  const nearest =
+    rating != null &&
+    rated.length &&
+    rating >= Number(rated[0].rating) &&
+    rating <= Number(rated.at(-1)?.rating)
+      ? rated.reduce((a, b) =>
+          Math.abs(Number(a.rating) - rating) <
+          Math.abs(Number(b.rating) - rating)
+            ? a
+            : b,
+        )
+      : null;
   const totalSolved = levels.reduce((sum, x) => sum + x.count, 0);
   const handles = [d.status.info?.handle, peer?.status.info?.handle];
 
   return (
-    <div className={peer ? "space-y-4" : "grid gap-4 lg:grid-cols-2"}>
+    <div className={peer ? "space-y-4" : "grid gap-5 sm:grid-cols-2"}>
       <Card>
-        <CardHeader>
+        <CardHeader className="flex-wrap">
           <div>
             <CardTitle>Rating progression</CardTitle>
             <CardDescription>
               {peer
                 ? `${handles[0] ?? "Profile A"} vs ${handles[1] ?? "Profile B"}`
-                : `${d.ratings.length} rated contest updates`}
+                : `${d.ratings.length} rated contests · Official CF`}
             </CardDescription>
           </div>
           {peer && (
-            <div className="flex items-center gap-3 font-mono text-[11px] text-muted">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
               <span className="flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-[var(--chart-series-1)]" />
                 {handles[0]}
@@ -268,9 +290,7 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
                         name={o.status.info?.handle}
                         dataKey={String(i)}
                         stroke={
-                          i
-                            ? "var(--chart-series-2)"
-                            : "var(--chart-series-1)"
+                          i ? "var(--chart-series-2)" : "var(--chart-series-1)"
                         }
                         fill={i ? "transparent" : "url(#ratingFill)"}
                         strokeWidth={2}
@@ -289,12 +309,12 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
 
       {!peer && (
         <Card>
-          <CardHeader>
+          <CardHeader className="flex-wrap">
             <div>
               <CardTitle>Solved by difficulty</CardTitle>
               <CardDescription>
                 {levels.length
-                  ? `${num(totalSolved)} unique solves across ${levels.length} buckets`
+                  ? `${num(totalSolved)} unique solves · ${rating != null ? "Current rating " + rating : "All levels"}`
                   : "Unique first acceptances by problem rating"}
               </CardDescription>
             </div>
@@ -327,10 +347,24 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
                     cursor={{ fill: "var(--accent-soft)" }}
                     content={<DifficultyTooltip total={totalSolved} />}
                   />
+                  {nearest && (
+                    <ReferenceLine
+                      x={nearest.rating}
+                      stroke="var(--fg)"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 4"
+                      label={{
+                        value: "≈ " + rating,
+                        position: "insideTop",
+                        fill: "var(--fg)",
+                        fontSize: 11,
+                      }}
+                    />
+                  )}
                   <Bar
                     dataKey="count"
                     name="Solved"
-                    radius={[3, 3, 0, 0]}
+                    radius={[5, 5, 0, 0]}
                     maxBarSize={32}
                     isAnimationActive={false}
                   >
@@ -338,7 +372,9 @@ export default function Charts({ d, peer }: { d: Overview; peer?: Overview }) {
                       <Cell
                         key={entry.rating}
                         fill={difficultyHex(entry.rating)}
-                        fillOpacity={0.85}
+                        fillOpacity={1}
+                        stroke="var(--fg)"
+                        strokeOpacity={0.22}
                       />
                     ))}
                   </Bar>
