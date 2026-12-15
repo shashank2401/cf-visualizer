@@ -1,4 +1,9 @@
-export const topicLabel=(tag:string)=>tag==="dp"?"Dynamic programming":tag==="dsu"?"Disjoint set union":tag;
+export const topicLabel = (tag: string) =>
+  tag === "dp"
+    ? "Dynamic programming"
+    : tag === "dsu"
+      ? "Disjoint set union"
+      : tag;
 import { ArrowRight, ScanLine } from "lucide-react";
 import type { TopicAssessmentV2 as Topic } from "../../server/assessment";
 import { useTrainingHandle } from "../Account";

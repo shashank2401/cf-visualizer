@@ -1,6 +1,6 @@
 export function Privacy() {
   return (
-    <main className="mx-auto max-w-2xl space-y-6 px-6 py-12 text-sm leading-7 text-fg">
+    <main className="mx-auto max-w-2xl space-y-8 px-6 py-12 text-[15px] leading-7 text-fg-secondary [&_section]:border-t [&_section]:border-border [&_section]:pt-5 [&_h2]:mb-2 [&_h2]:text-fg">
       <a href="/" className="text-accent underline">
         ← CF Intelligence
       </a>

@@ -289,3 +289,13 @@
 .dock-link .indicator {
   @apply absolute top-1 right-1 bg-card;
 }
+@media (max-width:639px) {
+  .ledger thead {@apply sr-only;}
+  .ledger tr {@apply grid grid-cols-[1fr_auto] items-center gap-y-1 px-3 py-3;}
+  .ledger td {@apply h-auto px-0 py-0.5 text-xs;}
+  .ledger td:nth-child(2) {@apply col-span-2 row-start-1 max-w-full whitespace-normal;}
+  .ledger td:nth-child(3) {@apply text-right;}
+  .ledger td:nth-child(4) {@apply col-start-1 row-start-3;}
+  .ledger td:nth-child(5) {@apply text-right truncate max-w-28;}
+  .ledger td:nth-child(6) {@apply col-span-2;}
+}

@@ -173,7 +173,9 @@ export function SkillsView({ a, h }: { a: Overview["stats"]; h: string }) {
                       className="grid w-full grid-cols-[1fr_auto_auto] items-center gap-3 p-4 text-left text-sm hover:bg-surface/60 md:grid-cols-[minmax(0,1.2fr)_1.35fr_104px_16px] xl:px-5"
                     >
                       <span className="flex flex-wrap items-center gap-2 font-semibold">
-                        <span className="first-letter:uppercase">{topicLabel(t.tag)}</span>
+                        <span className="first-letter:uppercase">
+                          {topicLabel(t.tag)}
+                        </span>
                         {sparse ? (
                           <Badge>{t.n ? "Low evidence" : "Unseen"}</Badge>
                         ) : t.stale ? (
@@ -294,7 +296,8 @@ export function SkillsView({ a, h }: { a: Overview["stats"]; h: string }) {
                             asChild
                           >
                             <a href={practiceUrlFor(active, h, t.tag)}>
-                              {sparse ? "Explore" : "Practice"} {topicLabel(t.tag)}
+                              {sparse ? "Explore" : "Practice"}{" "}
+                              {topicLabel(t.tag)}
                               <ArrowRight size={14} />
                             </a>
                           </Button>

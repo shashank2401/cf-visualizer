@@ -6,6 +6,8 @@ import { Clock } from "../Account";
 import { useData } from "../data";
 import {
   ProblemLink,
+  formatModeLabel,
+  formatVerdict,
   RatingPill,
   VerdictBadge,
 } from "../components/ProblemLink";
@@ -33,9 +35,9 @@ import {
 export function SubmissionTable({ rows }: { rows: Sub[] }) {
   const zone = useContext(Clock);
   return (
-    <div className="overflow-hidden rounded-md border border-border">
-      <Table>
-        <TableHeader>
+    <div className="rounded-xl border border-border [&>div]:max-h-[65vh]">
+      <Table className="ledger">
+        <TableHeader className="sticky top-0 z-10 bg-surface">
           <TableRow className="hover:bg-transparent">
             <TableHead>Submitted · {zone}</TableHead>
             <TableHead>Problem</TableHead>
@@ -63,12 +65,12 @@ export function SubmissionTable({ rows }: { rows: Sub[] }) {
               <TableCell>
                 <VerdictBadge verdict={s.verdict} />
               </TableCell>
-              <TableCell className="font-mono text-xs text-fg-secondary">
+              <TableCell className="text-xs text-fg-secondary">
                 {s.programmingLanguage}
               </TableCell>
               <TableCell>
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  {s.author.participantType}
+                <Badge variant="outline">
+                  {formatModeLabel(s.author.participantType)}
                 </Badge>
               </TableCell>
             </TableRow>
@@ -158,14 +160,18 @@ export function SubmissionsView({
                 setExtra((prev) => ({ ...prev, [k]: e.target.value }));
                 setPage(1);
               }}
-              className="h-8 rounded-md border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
+              className="h-9 max-w-full rounded-lg border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
             >
               <option value="">All · {k}</option>
               {Object.keys(v)
                 .sort()
                 .map((x) => (
                   <option key={x} value={x}>
-                    {x}
+                    {k === "mode"
+                      ? formatModeLabel(x)
+                      : k === "verdict"
+                        ? formatVerdict(x)
+                        : x}
                   </option>
                 ))}
             </select>
@@ -211,8 +217,8 @@ export function SubmissionsView({
           />
         )}
 
-        <div className="flex items-center justify-between border-t border-border pt-3 text-xs">
-          <span className="font-mono text-muted">
+        <div className="flex flex-wrap gap-2 items-center justify-between border-t border-border pt-3 text-xs">
+          <span className="text-muted">
             Page {page}
             {data ? ` · showing ${data.rows.length} rows` : ""}
           </span>
