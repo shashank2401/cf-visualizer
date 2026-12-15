@@ -1,3 +1,4 @@
+import { openJournalEntry } from "./journal";
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 test("real session cookies, guest import, switching, restored notes and deletion", async ({
@@ -79,6 +80,7 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await login(alice);
   await expect(page.getByLabel("Mistake journal")).toHaveCount(0);
   await page.getByText("Import guest data").click();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Private draft");
   await page.getByLabel("Mistake journal").fill("Cloud only");
   await page.getByRole("button", { name: "Account" }).click();
@@ -101,6 +103,7 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await page.getByRole("link", { name: "Switch handle" }).click();
   await page.getByRole("button", { name: /sample.*1 note/ }).click();
   await page.getByRole("button", { name: "Confirm switch" }).click();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Cloud only");
   await page.getByRole("button", { name: "Account" }).click();
   await page.getByText("Sign out", { exact: true }).click();
@@ -111,6 +114,7 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await expect(page.getByLabel("Mistake journal")).toHaveCount(0);
   await remove();
   await login(alice, true);
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Cloud only");
   await remove();
 });

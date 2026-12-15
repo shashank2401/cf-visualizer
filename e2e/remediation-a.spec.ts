@@ -1,3 +1,4 @@
+import { openJournalEntry } from "./journal";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
@@ -134,8 +135,9 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
 
   // Write order 1: V2 upgrades & grades Good -> legacy writer overwrites cf-work:sample
   await tabA.goto("/training/revision");
+  await openJournalEntry(tabA);
   await expect(tabA.getByLabel("Mistake journal")).toHaveValue("Original V1 note");
-  await tabA.getByRole("button", { name: /^Good \(/ }).click();
+  await tabA.getByRole("button", { name: /^Recalled/ }).click();
   await expect(tabA.getByText(/Review history \(1\)/)).toBeVisible();
 
   const storedAfterUpgrade = await tabA.evaluate(() => ({
@@ -170,6 +172,7 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
   await tabA.reload();
   await expect(tabA.getByText(/Legacy browser storage has divergent edits/)).toBeVisible();
   await expect(tabA.getByText(/Conflicting notes: 1\/A/)).toBeVisible();
+  await openJournalEntry(tabA);
   await expect(tabA.getByText(/Review history \(1\)/)).toBeVisible();
 
   // Import non-conflicting legacy items only (adds 1/B, keeps V2 1/A intact!)
@@ -184,7 +187,9 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
 
   // Two current-generation V2 tabs editing concurrently: second tab must NOT silently overwrite
   await tabB.goto("/training/revision");
+  await openJournalEntry(tabB);
   await expect(tabB.getByLabel("Mistake journal").first()).toBeVisible();
+  await openJournalEntry(tabA);
   // Edit in tabA and save
   await tabA.getByLabel("Mistake journal").first().fill("Tab A saved edit");
   await tabA.getByRole("button", { name: "Save note" }).first().click();
@@ -218,6 +223,7 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
   }, seedV1);
   await tabA.goto("/training/revision");
   await expect(tabA.getByText(/V1 compatibility mode/)).toBeVisible();
+  await openJournalEntry(tabA);
   await tabA.getByLabel("Mistake journal").fill("Stage 1 guest note");
   await tabA.getByRole("button", { name: "Save note" }).click();
   await expect(tabA.getByRole("button", { name: "Save note" })).toBeDisabled();
@@ -268,10 +274,11 @@ test("RV-02: refuses 501st review before mutation, preserving history, due date,
 
   await loginAndConfirmHandle(page, subject, "revlim");
   await page.getByRole("button", { name: "Import guest data" }).click();
+  await openJournalEntry(page);
   await expect(page.getByText("Review history (499)")).toBeVisible();
 
   // 499 -> 500 succeeds
-  await page.getByRole("button", { name: /^Hard \(/ }).click();
+  await page.getByRole("button", { name: /^Needed hint/ }).click();
   await expect(page.getByText("Review history (500)")).toBeVisible();
 
   const before501Export = await (await page.request.get("/api/private/export")).json();
@@ -288,7 +295,7 @@ test("RV-02: refuses 501st review before mutation, preserving history, due date,
     }
   });
   await page.getByLabel("Mistake journal").fill("Keep this unsaved draft");
-  await page.getByRole("button", { name: /^Hard \(/ }).click();
+  await page.getByRole("button", { name: /^Needed hint/ }).click();
   await expect(page.getByText(/500-review history limit/)).toBeVisible();
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Keep this unsaved draft");
   expect(putCount).toBe(0);
@@ -317,6 +324,7 @@ test("RV-02: refuses 501st review before mutation, preserving history, due date,
     localStorage.setItem("cf-work:revv1", JSON.stringify(doc));
   }, seedGuest);
   await gPage.goto("/training/revision");
+  await openJournalEntry(gPage);
   await expect(gPage.getByText("Review history (499)")).toBeVisible();
   await gPage.getByRole("button", { name: "Mark reviewed (V1)" }).click();
   await expect(gPage.getByText("Review history (500)")).toBeVisible();
@@ -374,6 +382,7 @@ test("RV-03 & RV-04: disables incompatible controls in Stage 1, preserves lossle
   await page.getByRole("button", { name: "Import guest data" }).click();
 
   // Revision: 4-grade SM-2 controls disabled; V1 binary review works losslessly
+  await openJournalEntry(page);
   await expect(page.getByRole("button", { name: /^Hard \(/ })).toBeDisabled();
   await expect(page.getByRole("button", { name: /^Good \(/ })).toBeDisabled();
   await page.getByRole("button", { name: "Mark reviewed (V1)" }).click();
@@ -552,6 +561,7 @@ test("RV-01: guest saves without Web Locks preserve storage and the draft", asyn
     return localStorage["cf-work:lockless"];
   }, sampleProblem);
   await page.goto("/training/revision");
+  await openJournalEntry(page);
   const journal = page.getByLabel("Mistake journal");
   await journal.fill("unsaved");
   await page.getByRole("button", { name: "Save note" }).click();
@@ -582,6 +592,7 @@ test("RV-04: first guest upgrade rechecks activation and existing V2 stays edita
   await expect.poll(stored).not.toBeNull();
   await setServerV2Writes(page, "0");
   await page.goto("/training/revision");
+  await openJournalEntry(page, true);
   await page.getByLabel("Mistake journal").fill("still editable");
   await page.getByRole("button", { name: "Save note" }).click();
   await expect.poll(async () => JSON.parse((await stored())!).notes["1/A"].note)

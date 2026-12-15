@@ -1,3 +1,4 @@
+import { openJournalEntry } from "./journal";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
@@ -187,6 +188,7 @@ test("RV-06: preserves unknown legacy assistance in session edit dropdown, revie
 
   // 2. Revision view: binary legacy reviews render as "Success (legacy)" and mastery button is hidden
   await page.goto("/training/revision");
+  await openJournalEntry(page);
   await page.getByRole("button", { name: /Review history/i }).click();
   await expect(page.getByText("Success (legacy)").first()).toBeVisible();
   await expect(
@@ -246,6 +248,7 @@ test("RV-07: reconciles disjoint cf-work and cf-plan keys on import, preserves o
   ).toBeVisible();
   await page.getByRole("button", { name: "Import guest data" }).click();
 
+  await page.getByRole("button", { name: "List view" }).click();
   await expect(page.getByText("Note from cf-work")).toBeVisible();
   await expect(page.getByText("Note from cf-plan")).toBeVisible();
 
@@ -273,6 +276,7 @@ test("RV-07: reconciles disjoint cf-work and cf-plan keys on import, preserves o
   await checkbox.uncheck();
   await page.getByRole("button", { name: "Import guest data" }).click();
 
+  await page.getByRole("button", { name: "List view" }).click();
   await expect(page.getByText("Note from cf-work")).toBeVisible();
   await expect(page.getByText("Note from cf-plan")).toHaveCount(0);
 

@@ -64,7 +64,6 @@ import {
   updateNoteMeta,
   updateV1NoteMeta,
   type EvidenceMap,
-  type PartitionedQueueItem,
 } from "../server/learning";
 import {
   MAX_SESSIONS,
@@ -98,7 +97,7 @@ import type {
   RecommendationItemV2,
   RecommendResultV2,
 } from "../server/recommend";
-import { cn, navigate } from "./lib/utils";
+import { navigate } from "./lib/utils";
 import { ProblemLink, RatingPill } from "./components/ProblemLink";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -125,7 +124,7 @@ import {
   TodayPanel,
 } from "./TrainingPanels";
 import { SessionRunner, type SaveOutcome } from "./TrainingSession";
-import { RevisionCard } from "./TrainingRevision";
+import { ReviewQueue, RevisionCard } from "./TrainingRevision";
 
 type Snapshot = {
   version: number;
@@ -236,7 +235,7 @@ export default function Training({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [controller] = useState(() => new AbortController());
   const [revFilter, setRevFilter] = useState<RevFilter>("all");
-  const [showAllDue, setShowAllDue] = useState(false);
+
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const doc = snapshot?.document ?? empty();
@@ -463,29 +462,6 @@ export default function Training({
     setRevFilter(filter);
     navigate("/training/revision");
   }
-
-  const allQueueItems: PartitionedQueueItem[] = [
-    ...queue.dueRevisions,
-    ...queue.retryReminders,
-    ...queue.upcomingRevisions,
-    ...queue.bookmarks,
-    ...queue.mastered,
-  ];
-
-  const visibleItems: PartitionedQueueItem[] =
-    revFilter === "due"
-      ? showAllDue
-        ? queue.dueRevisions
-        : queue.focusBatch
-      : revFilter === "retry"
-        ? queue.retryReminders
-        : revFilter === "upcoming"
-          ? queue.upcomingRevisions
-          : revFilter === "bookmarks"
-            ? queue.bookmarks
-            : revFilter === "mastered"
-              ? queue.mastered
-              : allQueueItems;
 
   return (
     <div className="space-y-4">
@@ -852,105 +828,55 @@ export default function Training({
           />
         ) : section === "revision" ? (
           <>
-            {/* Revision Queue Header & Filter Tabs */}
-            <Card>
-              <CardHeader className="flex-wrap">
-                <div>
-                  <CardTitle>
-                    Adaptive revision & journal · {queue.counts.dueRevisions}{" "}
-                    due today
-                  </CardTitle>
-                  <CardDescription>
-                    Spaced recall separates due revisions, retry reminders for
-                    unresolved attempts, and saved bookmarks. Intervals are
-                    interpretable heuristics, not memory guarantees.
-                  </CardDescription>
-                </div>
-                <div
-                  className="inline-flex flex-wrap rounded-md border border-border bg-surface p-0.5 text-[11px]"
-                  role="group"
-                  aria-label="Filter revision queue"
+            <div
+              className="segments w-fit"
+              role="group"
+              aria-label="Revision sections"
+            >
+              {(
+                [
+                  ["all", "Review queue"],
+                  ["patterns", "Mistake insights"],
+                  ["bookmarks", `Bookmarks (${queue.counts.bookmarks})`],
+                  ["mastered", `Mastered (${queue.counts.mastered})`],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  aria-pressed={
+                    k === revFilter ||
+                    (k === "all" &&
+                      ["due", "retry", "upcoming"].includes(revFilter))
+                  }
+                  onClick={() => setRevFilter(k)}
                 >
-                  {(
-                    [
-                      ["all", `All (${queue.counts.total})`],
-                      ["due", `Due now (${queue.counts.dueRevisions})`],
-                      [
-                        "retry",
-                        `Retry reminders (${queue.counts.retryReminders})`,
-                      ],
-                      [
-                        "upcoming",
-                        `Upcoming (${queue.counts.upcomingRevisions})`,
-                      ],
-                      ["bookmarks", `Bookmarks (${queue.counts.bookmarks})`],
-                      ["patterns", "Mistake patterns"],
-                      ["mastered", `Mastered (${queue.counts.mastered})`],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setRevFilter(k)}
-                      className={cn(
-                        "rounded-[4px] px-2 py-0.5 font-medium transition-colors cursor-pointer",
-                        revFilter === k
-                          ? "bg-card text-fg shadow-2xs"
-                          : "text-muted hover:text-fg",
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </CardHeader>
-            </Card>
-
+                  {label}
+                </button>
+              ))}
+            </div>
             {revFilter === "patterns" ? (
               <MistakePatternsPanel mistakes={mistakes} />
             ) : !queue.counts.total ? (
               <EmptyState
                 title="No saved problems in revision yet"
-                description="Bookmark a problem from Practice or finish a session to queue revisions, retry reminders, and mistake reflections."
-              />
-            ) : !visibleItems.length ? (
-              <EmptyState
-                title="No problems in this view"
-                description="Switch to another filter tab to inspect scheduled revisions, retry reminders, bookmarks, or mastered problems."
+                description="Bookmark a problem or add one to revision at the end of a practice session."
                 action={
-                  <Button size="sm" onClick={() => setRevFilter("all")}>
-                    Show all ({queue.counts.total})
-                  </Button>
+                  <Button onClick={() => openPlan()}>Plan practice</Button>
                 }
               />
             ) : (
-              <div className="space-y-3">
-                {revFilter === "due" && queue.remainingDue.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/30 bg-accent-soft px-3.5 py-2 text-xs text-fg">
-                    <span>
-                      Today&apos;s focus batch shows the{" "}
-                      <strong>{queue.focusBatch.length}</strong>{" "}
-                      highest-priority due revisions (
-                      {queue.remainingDue.length} more queued).
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="default"
-                      onClick={() => setShowAllDue((v) => !v)}
-                    >
-                      {showAllDue
-                        ? `Focus on top ${queue.focusBatch.length}`
-                        : `Show all ${queue.dueRevisions.length} due`}
-                    </Button>
-                  </div>
-                )}
-
-                {visibleItems.map((item) => {
+              <ReviewQueue
+                key={revFilter}
+                initial={revFilter}
+                queue={queue}
+                zone={zone}
+                render={(item, focus) => {
                   const pid = item.id;
                   const n = item.note;
                   return (
                     <RevisionCard
                       key={pid}
+                      focus={focus}
                       item={item}
                       draft={drafts[pid] ?? n.note}
                       edit={(value) =>
@@ -1017,8 +943,8 @@ export default function Training({
                       }}
                     />
                   );
-                })}
-              </div>
+                }}
+              />
             )}
           </>
         ) : (
@@ -1060,20 +986,23 @@ export default function Training({
               <Card>
                 <CardHeader className="flex-wrap">
                   <div className="flex flex-wrap items-center gap-2">
-                    <CardTitle>My sessions</CardTitle>
+                    <CardTitle>{plan.settings.mode} session</CardTitle>
                     <Badge variant={sessionBadgeVariant(plan.state)}>
                       {plan.state}
-                    </Badge>
-                    <Badge variant="outline" className="text-xs">
-                      {plan.settings.mode}
                     </Badge>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Popover open={switching} onOpenChange={setSwitching}>
                       <PopoverTrigger asChild>
-                        <Button size="sm">
+                        <Button
+                          size="sm"
+                          aria-label="Saved sessions"
+                          title="Saved sessions"
+                        >
                           <History size={14} />
-                          Saved sessions
+                          <span className="hidden sm:inline">
+                            Saved sessions
+                          </span>
                           <ChevronDown size={13} />
                         </Button>
                       </PopoverTrigger>
@@ -1334,7 +1263,7 @@ function Generator({
     publicVersion,
   ]);
   const topics =
-    cached?.stats.assessment.topics
+    cached?.stats.assessment?.topics
       .filter(
         (t) =>
           t.status === "priority_weakness" ||
@@ -1549,7 +1478,7 @@ function Generator({
               practice feedback.
             </CardDescription>
           </div>
-          <Badge variant="outline" className="text-xs">
+          <Badge variant="outline" className="hidden text-xs sm:inline-flex">
             Tags hidden
           </Badge>
         </CardHeader>
@@ -1560,7 +1489,7 @@ function Generator({
             className="min-w-0 border-0 p-0 m-0 space-y-4"
           >
             <div
-              className="grid grid-cols-2 gap-3 sm:grid-cols-3"
+              className="grid grid-cols-2 gap-2 sm:gap-3 sm:grid-cols-3"
               role="group"
               aria-label="Practice mode"
             >
@@ -1572,7 +1501,7 @@ function Generator({
                     aria-label={m}
                     aria-pressed={options.mode === m}
                     onClick={() => change({ mode: m })}
-                    className="rounded-xl border border-border p-3 text-left hover:border-accent/60 aria-pressed:border-accent aria-pressed:bg-accent-soft sm:p-4"
+                    className="rounded-xl border border-border p-2.5 sm:p-3 text-left hover:border-accent/60 aria-pressed:border-accent aria-pressed:bg-accent-soft sm:p-4"
                   >
                     <span className="flex items-center gap-2 text-sm font-semibold">
                       <Icon className="text-accent" size={17} />
@@ -1586,7 +1515,7 @@ function Generator({
                         }
                       />
                     </span>
-                    <span className="mt-2 block text-xs leading-relaxed text-muted">
+                    <span className="mt-1 block text-xs leading-snug text-muted sm:mt-2 sm:leading-relaxed">
                       {copy}
                     </span>
                   </button>
@@ -1600,7 +1529,7 @@ function Generator({
                 void generate();
               }}
             >
-              <div className="grid items-start gap-4 md:grid-cols-[1.3fr_1fr]">
+              <div className="grid items-start gap-2 sm:gap-4 md:grid-cols-[1.3fr_1fr]">
                 <div className="space-y-1">
                   <p className="eyebrow">
                     Session length · {options.count} problems
@@ -1634,7 +1563,7 @@ function Generator({
                       onChange={(e) =>
                         change({ topic: e.target.value.toLowerCase() })
                       }
-                      className="h-8 font-mono text-xs"
+                      className="h-8 text-xs"
                     />
                   </label>
                   <div className="mt-1 flex flex-wrap gap-1">
@@ -1657,7 +1586,7 @@ function Generator({
                 className="rounded-lg bg-surface/60 p-3 text-xs text-muted"
               >
                 <summary>Fine-tune difficulty &amp; filters</summary>
-                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:gap-3 sm:grid-cols-3 lg:grid-cols-6">
                   {" "}
                   {(
                     [
@@ -1691,7 +1620,7 @@ function Generator({
                                 : Number(e.target.value),
                           })
                         }
-                        className="h-8 font-mono text-xs"
+                        className="h-8 text-xs"
                       />
                     </label>
                   ))}
@@ -1711,11 +1640,12 @@ function Generator({
                 </p>
               </details>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted">
+                <span className="hidden text-xs text-muted sm:block">
                   Up to {options.count} problems · {options.minutes} min
                 </span>
                 <Button
                   type="submit"
+                  className="max-sm:w-full"
                   variant="primary"
                   disabled={options.min > options.max}
                 >

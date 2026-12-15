@@ -1,3 +1,4 @@
+import { openJournalEntry } from "./journal";
 import { test, expect, type Page } from "@playwright/test";
 import { analyze, forensic, recommend } from "../server/analytics";
 import type { Sub } from "../server/cf";
@@ -90,7 +91,7 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await page.getByLabel("Codeforces handle").fill("sample");
   await page.getByRole("button", { name: "Analyze" }).click();
   await expect(page.getByText("Unique solves", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Skill Map" }).click();
+  await page.getByRole("link", { name: "Skill Map", exact: true }).click();
   await expect(page.getByText("Low evidence", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Contests", exact: true }).click();
   await expect(page.getByText(/1 failed/)).toBeVisible();
@@ -98,9 +99,11 @@ test("lookup, skills, contest, save, review and compare unrated handles", async 
   await page.getByText("Generate session").click();
   await page.getByText("+ Bookmark").click();
   await page.getByRole("link", { name: "Revision & Journal" }).click();
+  await openJournalEntry(page, true);
   await page.getByLabel("Mistake journal").fill("Check bounds");
-  await page.getByRole("button", { name: /^Good \(/ }).click();
+  await page.getByRole("button", { name: /^Recalled/ }).click();
   await page.reload();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue("Check bounds");
   await page.getByRole("link", { name: "Explore", exact: true }).click();
   await page.getByRole("link", { name: "Compare", exact: true }).click();
@@ -187,7 +190,7 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
     page.getByRole("dialog", { name: "Delete this training session?" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Confirm delete" }).click();
-  await expect(page.getByText("My sessions")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Saved sessions" })).toHaveCount(0);
 
   // Untouched bookmarks must appear in Bookmarks, never as overdue revision tasks
   await page.getByRole("link", { name: "Revision & Journal" }).click();
@@ -197,8 +200,11 @@ test("redesigned controls: handle switcher, skill details, session delete dialog
   await expect(
     page.getByRole("button", { name: /Bookmarks \(1\)/ }),
   ).toBeVisible();
+  const upcoming = page.getByRole("button", { name: /Upcoming \(0\)/ });
+  await upcoming.click();
+  await expect(upcoming).toHaveAttribute("aria-expanded", "false");
   await page.getByRole("button", { name: /Upcoming \(0\)/ }).click();
-  await expect(page.getByText("No problems in this view")).toBeVisible();
+  await expect(upcoming.locator("..").getByText("Nothing here yet.")).toBeVisible();
 });
 
 test("shows a blocked worker, stalled sync and Codeforces deadline on both lookup paths", async ({
@@ -471,10 +477,12 @@ test("switches guest workspaces on mobile and preserves legacy notes and drafts"
   await page.goto("/u/sample/revision");
   await expect(page.getByLabel("Mistake journal")).toHaveCount(0);
   await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue("A only");
   await page.getByLabel("Mistake journal").fill("An unsaved draft");
   await page.getByRole("link", { name: "Today" }).click();
   await page.getByText("Review due problems").click();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue(
     "An unsaved draft",
   );
@@ -494,6 +502,7 @@ test("switches guest workspaces on mobile and preserves legacy notes and drafts"
   await page.getByRole("button", { name: "Confirm switch" }).click();
   await page.waitForURL("**/training/revision");
   await page.reload();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue(
     "An unsaved draft",
   );
@@ -568,6 +577,7 @@ test("drops late workspace responses across account changes, even on the same ha
   await first.promise;
   user = { ...user, csrf: "second" };
   await notify();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue(
     "Current account",
   );
@@ -611,7 +621,7 @@ test("switching away from an active guest session cancels the old generation and
   await expect(page.getByText(/Training with second/)).toBeVisible();
   release.resolve();
   await tab.close();
-  await expect(page.getByText("My sessions")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Saved sessions" })).toHaveCount(0);
   const request = page.waitForRequest("**/api/second/practice");
   await page.getByText("Generate session").click();
   expect((await request).postDataJSON().exclusions.openIds).toEqual([]);
@@ -666,10 +676,11 @@ test("M5 full adaptive learning loop: Generate -> Save -> Start -> Outcome -> Wr
   await expect(
     page.getByRole("button", { name: /Upcoming \(1\)/ }),
   ).toBeVisible();
+  await openJournalEntry(page);
   await expect(page.getByLabel("Mistake journal")).toHaveValue(
     "Check base case",
   );
-  await page.getByRole("button", { name: /^Good \(/ }).click();
+  await page.getByRole("button", { name: /^Recalled/ }).click();
   await expect(page.getByText(/Review history \(1\)/)).toBeVisible();
 
   // 5. Check Progress & History displays recorded editorial solve & 30d recall activity
@@ -687,4 +698,57 @@ test("M5 full adaptive learning loop: Generate -> Save -> Start -> Outcome -> Wr
     "Incorrect algorithm": 1,
   });
   expect(body.feedbackProfile.global).toBeLessThan(0);
+});
+
+test("Save & Start persists one active practice session", async ({ page }) => {
+  await page.goto("/u/sample/practice");
+  await page.getByRole("button", { name: "Confirm training handle" }).click();
+  await page.getByText("Generate session").click();
+  await page.getByRole("button", { name: "Save & Start" }).click();
+  await expect(page.getByText("0 / 1 complete")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Solved solo" })).toBeVisible();
+  const sessions = await page.evaluate(() =>
+    JSON.parse(localStorage["cf-work-v2:sample"]).sessions,
+  );
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0].state).toBe("Active");
+});
+
+test("focus review hides notes and honors shortcuts outside the editor", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    localStorage.setItem("cf-training-handle", "sample");
+    localStorage.setItem("cf-work:sample", JSON.stringify({
+      notes: {
+        "1/A": {
+          p: { contestId: 1, index: "A", name: "Demo", tags: [] },
+          note: "Recall the invariant",
+          mistake: "Edge case",
+          assisted: false,
+          stage: 0,
+          due: 0,
+        },
+      },
+      sessions: [],
+    }));
+  });
+  await page.goto("/training/revision");
+  await expect(page.getByRole("button", { name: /Reveal my notes/ })).toBeVisible();
+  await expect(page.getByText("Recall the invariant")).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await expect(page.getByText("Recall the invariant")).toBeVisible();
+  await page.getByRole("button", { name: "Edit note" }).click();
+  const journal = page.getByLabel("Mistake journal");
+  await journal.fill("Case ");
+  await journal.press("3");
+  await expect(journal).toHaveValue("Case 3");
+  await journal.blur();
+  await page.keyboard.press("3");
+  await expect(page.getByText("All caught up")).toBeVisible();
+  const note = await page.evaluate(() =>
+    JSON.parse(localStorage["cf-work-v2:sample"]).notes["1/A"],
+  );
+  expect(note.note).toBe("Case 3");
+  expect(note.reviews[0].grade).toBe("good");
 });

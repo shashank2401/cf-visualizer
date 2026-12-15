@@ -153,59 +153,64 @@ export function SessionRunner({
         </div>
       )}
 
-      {/* Session Lifecycle Controls */}
-      {!closed && (
-        <div className="flex flex-wrap items-center gap-2">
-          {!s.started ? (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={Boolean(conflictingActive)}
-              onClick={() => void onStart()}
-            >
-              <Play className="h-3.5 w-3.5" />
-              Start practice
-            </Button>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={v1Locked}
-                title={
-                  v1Locked
-                    ? "Wrap-up reflections and selective queuing require Workspace V2 upgrades to be enabled"
-                    : undefined
-                }
-                onClick={() => setWrapUpOpen(true)}
-              >
-                <ClipboardCheck className="h-3.5 w-3.5" />
-                Wrap up & finish
-              </Button>
-            </>
-          )}
-        </div>
-      )}
       {/* Progress Bar & Elapsed Timer */}
       <div className="hero-wash space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2 font-mono">
-            <span className="font-semibold text-fg">
-              {doneCount} / {items.length} complete
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-fg tabular-nums">
+                {doneCount} / {items.length} complete
+              </span>
+              {stuckCount > 0 && (
+                <span className="text-negative">· {stuckCount} stuck</span>
+              )}
+            </div>
+
+            <span
+              title="Elapsed time includes breaks"
+              className="inline-flex items-center gap-1.5 font-mono text-sm text-fg"
+            >
+              <ClockIcon className="h-3.5 w-3.5" />
+              {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}{" "}
+              / {s.settings.minutes}m
             </span>
-            {stuckCount > 0 && (
-              <span className="text-negative">· {stuckCount} stuck</span>
-            )}
+            <Badge variant="outline" className="hidden sm:inline-flex">
+              Tags hidden
+            </Badge>
           </div>
-          <Badge variant="outline">Tags hidden</Badge>
-          <span
-            title="Elapsed time includes breaks"
-            className="inline-flex items-center gap-1.5 font-mono text-sm text-fg"
-          >
-            <ClockIcon className="h-3.5 w-3.5" />
-            {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")} /{" "}
-            {s.settings.minutes}m
-          </span>
+          {/* Session Lifecycle Controls */}
+          {!closed && (
+            <div className="flex flex-wrap items-center gap-2">
+              {!s.started ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={Boolean(conflictingActive)}
+                  onClick={() => void onStart()}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Start practice
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={v1Locked}
+                    title={
+                      v1Locked
+                        ? "Wrap-up reflections and selective queuing require Workspace V2 upgrades to be enabled"
+                        : undefined
+                    }
+                    onClick={() => setWrapUpOpen(true)}
+                  >
+                    <ClipboardCheck className="h-3.5 w-3.5" />
+                    Wrap up & finish
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
         </div>
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
           <div

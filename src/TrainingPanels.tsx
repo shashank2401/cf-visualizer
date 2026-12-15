@@ -358,7 +358,7 @@ export function MistakePatternsPanel({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Mistake intelligence</CardTitle>
+          <CardTitle>Mistake insights</CardTitle>
           <CardDescription>
             Requires at least {mistakes.minRequired} dated classified mistakes
             to distinguish recurring patterns from one-off errors.
@@ -417,9 +417,15 @@ export function MistakePatternsPanel({
                 key={row.category}
                 className="flex flex-wrap items-center justify-between gap-2 bg-card px-3.5 py-2.5 text-xs"
               >
-                <div className="space-y-0.5">
+                <div className="min-w-44 flex-1 space-y-0.5">
                   <div className="font-medium text-fg">{row.category}</div>
-                  <div className="font-mono text-[11px] text-muted">
+                  <div className="my-2 h-2 max-w-sm overflow-hidden rounded-full bg-border">
+                    <div
+                      className="h-full rounded-full bg-coaching"
+                      style={{ width: row.shareRecent * 100 + "%" }}
+                    />
+                  </div>
+                  <div className="text-xs text-muted">
                     30d: {row.recentCount} · Prior 30d: {row.priorCount} · All:{" "}
                     {row.totalCount}
                     {row.recentCount > 0 && mistakes.totalClassifiedRecent > 0
@@ -431,7 +437,7 @@ export function MistakePatternsPanel({
                   {row.delta !== 0 && (
                     <Badge
                       variant={row.delta > 0 ? "warning" : "positive"}
-                      className="font-mono text-[10px]"
+                      className="text-xs"
                     >
                       {row.delta > 0 ? `+${row.delta}` : row.delta} vs prior 30d
                     </Badge>
@@ -448,7 +454,7 @@ export function MistakePatternsPanel({
             ))}
           </div>
           {mistakes.undatedLegacyCount > 0 && (
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               {mistakes.undatedLegacyCount} legacy note
               {mistakes.undatedLegacyCount === 1 ? "" : "s"} without an observed
               event timestamp are excluded from 30-day comparisons.
@@ -460,7 +466,7 @@ export function MistakePatternsPanel({
       {mistakes.byTopic.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>Mistake × Topic intersections (60d)</CardTitle>
+            <CardTitle>Where mistakes recur · 60 days</CardTitle>
             <CardDescription>
               Tag weight is split equally across each problem&apos;s tags so
               multi-tag problems do not inflate counts.
@@ -474,14 +480,17 @@ export function MistakePatternsPanel({
                   className="flex flex-wrap items-center justify-between gap-2 bg-card px-3.5 py-2.5 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline" className="font-mono text-[10px]">
+                    <Badge variant="outline" className="text-xs">
                       {pair.topic}
                     </Badge>
                     <span className="font-medium text-fg">{pair.category}</span>
-                    <span className="font-mono text-[11px] text-muted">
-                      {pair.weightedCount.toFixed(1)} weighted (
+                    <span
+                      className="text-xs text-muted"
+                      title={pair.weightedCount.toFixed(1) + " weighted"}
+                    >
+                      Appeared across
                       {pair.problemCount} problem
-                      {pair.problemCount === 1 ? "" : "s"})
+                      {pair.problemCount === 1 ? "" : "s"}
                     </span>
                   </div>
                   <Button
@@ -520,25 +529,25 @@ export function ProgressPanel({
   return (
     <div className="space-y-4">
       {/* Honest training progress overview */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted">
               <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
-              Independent solve share
+              Solo solve rate
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1">
             <div className="font-mono text-2xl font-semibold text-fg">
               {pct(progress.outcomes.independentRate)}
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               {progress.outcomes.knownCompleted >= 3
-                ? `${progress.outcomes.independent} independent of ${progress.outcomes.knownCompleted} known-method solves`
-                : `Need at least 3 known-method solves (${progress.outcomes.knownCompleted} recorded)`}
+                ? `${progress.outcomes.independent} of ${progress.outcomes.knownCompleted} solves without help`
+                : `Log 3 solves with a method (${progress.outcomes.knownCompleted} recorded)`}
             </p>
             {progress.outcomes.unknownLegacy > 0 && (
-              <p className="text-[11px] text-subtle">
+              <p className="text-xs text-subtle">
                 {progress.outcomes.unknownLegacy} legacy solve
                 {progress.outcomes.unknownLegacy === 1 ? "" : "s"} (unknown
                 assistance) excluded
@@ -551,17 +560,17 @@ export function ProgressPanel({
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted">
               <BookOpen className="h-3.5 w-3.5 text-warning" />
-              Assisted & unresolved
+              Assisted & stuck
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1">
             <div className="font-mono text-2xl font-semibold text-fg">
               {progress.outcomes.hint + progress.outcomes.editorial}
-              <span className="ml-1.5 text-sm font-normal text-muted">
-                / {progress.outcomes.stuck} stuck
+              <span className="ml-1.5 font-sans text-sm font-normal text-muted">
+                assisted · {progress.outcomes.stuck} stuck
               </span>
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               {progress.outcomes.hint} hint · {progress.outcomes.editorial}{" "}
               editorial · {progress.outcomes.skipped} skipped
             </p>
@@ -579,14 +588,14 @@ export function ProgressPanel({
             <div className="font-mono text-2xl font-semibold text-fg">
               {progress.difficulty.meanRating ?? "—"}
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               {progress.difficulty.ratedCompletedCount >= 3
-                ? `Mean rating (P75 ${progress.difficulty.p75Rating}) across ${progress.difficulty.ratedCompletedCount} rated solves`
+                ? `Average of ${progress.difficulty.ratedCompletedCount} solves · Top quarter from ${progress.difficulty.p75Rating}`
                 : `Need 3+ rated solves (${progress.difficulty.ratedCompletedCount} recorded)`}
             </p>
             {progress.difficulty.recent30dMeanRating !== null &&
               progress.difficulty.prior30dMeanRating !== null && (
-                <p className="font-mono text-[11px] text-fg-secondary">
+                <p className="text-xs text-fg-secondary">
                   30d avg {progress.difficulty.recent30dMeanRating} vs prior 30d{" "}
                   {progress.difficulty.prior30dMeanRating}
                 </p>
@@ -598,26 +607,26 @@ export function ProgressPanel({
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted">
               <Award className="h-3.5 w-3.5 text-positive" />
-              30d recall & mastery
+              30-day recall
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1">
             <div className="font-mono text-2xl font-semibold text-fg">
               {pct(progress.revision.recallRate30d)}
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               {progress.revision.knownRecall30d >= 3
-                ? `${progress.revision.independentRecall30d} independent · ${progress.revision.assistedRecall30d} hard · ${progress.revision.forgot30d} forgot`
+                ? `${progress.revision.independentRecall30d} independent · ${progress.revision.assistedRecall30d} needed a hint · ${progress.revision.forgot30d} forgot`
                 : `${progress.revision.knownRecall30d} review${progress.revision.knownRecall30d === 1 ? "" : "s"} in 30d (need 3+)`}
             </p>
             {progress.revision.unknownLegacyRecall30d > 0 && (
-              <p className="text-[11px] text-subtle">
+              <p className="text-xs text-subtle">
                 {progress.revision.unknownLegacyRecall30d} legacy binary review
                 {progress.revision.unknownLegacyRecall30d === 1 ? "" : "s"}{" "}
                 (unknown assistance) excluded
               </p>
             )}
-            <p className="text-[11px] text-subtle">
+            <p className="text-xs text-subtle">
               {progress.revision.mastered} retired as mastered ·{" "}
               {progress.revision.dueRetries} retry due
             </p>
@@ -625,11 +634,10 @@ export function ProgressPanel({
         </Card>
       </div>
 
-      <p className="flex items-center gap-1.5 text-[11px] text-muted">
+      <p className="flex items-center gap-1.5 text-xs text-muted">
         <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-        Progress metrics summarize your self-logged practice and review history.
-        They are descriptive training records, not verified Codeforces rating
-        gains or memory-retention probabilities.
+        Journal · Based on self-logged sessions and reviews, separate from
+        official Codeforces ratings.
       </p>
 
       {/* Recurring mistakes summary bar */}
@@ -653,7 +661,7 @@ export function ProgressPanel({
         {mistakes.sufficientEvidence && mistakes.byCategory.length > 0 && (
           <CardContent className="flex flex-wrap gap-2">
             {mistakes.byCategory.slice(0, 5).map((m) => (
-              <Badge key={m.category} variant="outline" className="font-mono">
+              <Badge key={m.category} variant="outline">
                 {m.category}: {m.recentCount} (30d)
               </Badge>
             ))}
@@ -708,38 +716,55 @@ export function ProgressPanel({
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2 font-medium">
                         <span>{s.settings.mode}</span>
+                        <span className="inline-flex gap-1">
+                          {s.items.map((item, i) => {
+                            const c = classifyAssignment(item);
+                            const label =
+                              c === "unknown_completed"
+                                ? "Completed · help unknown"
+                                : c;
+                            return (
+                              <span
+                                key={i}
+                                title={item.p.name + " · " + label}
+                                role="img"
+                                aria-label={item.p.name + " · " + label}
+                                className={
+                                  "size-2.5 rounded-full " +
+                                  (c === "independent"
+                                    ? "bg-positive"
+                                    : c === "stuck"
+                                      ? "bg-negative"
+                                      : c === "hint" || c === "editorial"
+                                        ? "bg-warning"
+                                        : c === "pending"
+                                          ? "border border-subtle"
+                                          : "bg-subtle")
+                                }
+                              />
+                            );
+                          })}
+                        </span>
                         <Badge variant={sessionBadgeVariant(s.state)}>
                           {s.state}
                         </Badge>
                         {ind > 0 && (
-                          <Badge
-                            variant="positive"
-                            className="font-mono text-[10px]"
-                          >
-                            {ind} indep
+                          <Badge variant="positive" className="text-xs">
+                            {ind} solo
                           </Badge>
                         )}
                         {assisted > 0 && (
-                          <Badge
-                            variant="warning"
-                            className="font-mono text-[10px]"
-                          >
+                          <Badge variant="warning" className="text-xs">
                             {assisted} assisted
                           </Badge>
                         )}
                         {stuck > 0 && (
-                          <Badge
-                            variant="negative"
-                            className="font-mono text-[10px]"
-                          >
+                          <Badge variant="negative" className="text-xs">
                             {stuck} stuck
                           </Badge>
                         )}
                         {legacy > 0 && (
-                          <Badge
-                            variant="outline"
-                            className="font-mono text-[10px]"
-                          >
+                          <Badge variant="outline" className="text-xs">
                             {legacy} legacy
                           </Badge>
                         )}
