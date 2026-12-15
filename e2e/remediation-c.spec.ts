@@ -47,7 +47,7 @@ async function routeBuiltAssets(page: Page) {
 }
 
 async function loginAndConfirmHandle(page: Page, subject: string, handle: string) {
-  await page.goto(`/fixture/${subject}`);
+  await page.goto(`/fixture/session/${subject}`);
   await page.waitForURL(/\?account=1/);
   await page.goto(`/u/${handle}/practice`);
   await page.getByRole("button", { name: "Confirm training handle" }).click();

@@ -89,7 +89,7 @@ async function routeMockPublicProfile(page: Page, handle: string) {
 }
 
 async function loginAndConfirmHandle(page: Page, subject: string, handle: string) {
-  await page.goto(`/fixture/${subject}`);
+  await page.goto(`/fixture/session/${subject}`);
   await page.waitForURL(/\?account=1/);
   await page.goto(`/u/${handle}/revision`);
   await page.getByRole("button", { name: "Confirm training handle" }).click();

@@ -86,7 +86,7 @@ async function setServerV2Writes(page: Page, mode: "0" | "1" | "unset") {
 }
 
 async function loginAndConfirmHandle(page: Page, subject: string, handle: string) {
-  await page.goto(`/fixture/${subject}`);
+  await page.goto(`/fixture/session/${subject}`);
   await page.waitForURL(/\?account=1/);
   await page.goto(`/u/${handle}/revision`);
   await page.getByRole("button", { name: "Confirm training handle" }).click();
@@ -197,6 +197,10 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
   // 1/B (due now) is ordered before 1/A (upcoming +2d) in All view
   expect(afterConflict.notes["1/B"].note).toBe("Tab A saved edit");
   expect(afterConflict.notes["1/A"].note).toBe("Original V1 note");
+
+  // Close tabB before changing cf-training-handle so tabB does not react via storage events
+  // and issue an unmocked POST /api/stage1g/sync against cf_test.profiles.
+  await tabB.close();
 
   // Stage 1 guest writes stay strictly V1 in cf-work:stage1g and never create cf-work-v2:stage1g
   await setServerV2Writes(tabA, "0");
