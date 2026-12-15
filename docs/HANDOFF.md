@@ -19,6 +19,64 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
+## Training V2 · Release Remediation (RV-01–RV-18)
+
+Completed on `training-v2` on top of the independent release review (`9747676`,
+[TRAINING_V2_RELEASE_REVIEW.md](TRAINING_V2_RELEASE_REVIEW.md) preserved untouched)
+across four focused checkpoints pushed to `origin/training-v2`:
+
+- **Checkpoint A (`0df2bf7`, `RV-01`–`RV-05`):** Isolated V2 guest storage under
+  `cf-work-v2:<handle>` with Web Locks + snapshot checks and divergent-legacy
+  reconciliation (`src/guestStorage.ts`), hard 500-review limit before mutation,
+  lossless Stage 1 V1 editing (lossy client projection removed), fail-safe
+  `WORKSPACE_V2_WRITES` startup validation (`0`/unset = Stage 1, explicit `1` =
+  Stage 2, pinned `0` in `render.yaml`), and single-active-session enforcement
+  across imports and persistence with explicit conflict resolution.
+- **Checkpoint B (`d7d83dc`, `RV-06`–`RV-10`, `RV-12`, `RV-16`):** Preserved
+  unknown legacy recall/assistance semantics in progress & mastery gating,
+  reconciled disjoint `cf-work` + `cf-plan` guest keys on import, kept wrap-up
+  drafts across rejected/failed saves with shared 500-char limit, reconciled
+  solved retry reminders independently of re-queuing, fixed linked mistake
+  attribution deduplication, separated exposure from attempts for Fresh mode,
+  and handled 500-note quota errors cleanly without uncaught errors.
+- **Checkpoint C (`20d0f09`, `RV-11`, `RV-13`–`RV-15`, `RV-17`, `RV-18`):**
+  Bound recommendation previews to workspace/snapshot fingerprints with stale
+  response cancellation and Save-time exclusion recheck; hardened interactive &
+  format filtering (`753/B`, conflicting disqualifiers, conservative
+  `legacy_untyped` quarantine with automatic on-demand catalog refresh, positive
+  interactive opt-in); persisted shared minimum 10s catalog `429`/`503`
+  cooldowns; saturated wire `mistakeCounts` at 500 while preserving analytics &
+  complete exclusions; aligned `afterDifficultyWindow` with actual slot/tier
+  rules; and added Neumaier compensated mass accumulation with boundary
+  tolerance.
+- **Harness isolation (`877a9bd`):** Added loopback-only `/fixture/session/:subject`
+  in `tests/browser-server.ts` so remediation E2E suites stay within the 12/min
+  production OAuth login rate limit (keeping `e2e/account.spec.ts` on real OAuth
+  via `/fixture/:subject`) and closed `tabB` before switching handles in
+  `e2e/remediation-a.spec.ts`.
+- **Full finding matrix:** [TRAINING_V2_REMEDIATION.md](TRAINING_V2_REMEDIATION.md).
+- **Fresh validation (Node 24.24.0, pnpm 11.25.0, PostgreSQL 16.16, Chromium):**
+  `pnpm migrate` (×2), `pnpm lint`, `pnpm typecheck`, `pnpm build` (`1.32s`),
+  **108/108** Vitest tests (13 files), **24/24** Playwright workflows (zero
+  leaked queued profiles), two-bundle Chromium test (`9ed9261` production-main
+  vs candidate `dist` on same origin, both write orders passed), `pnpm audit`
+  (0 vulnerabilities), `git diff --check`, and local populated PostgreSQL 16
+  custom-format backup & isolated restore drill (mixed V1/V2 workspaces,
+  matching row counts and JSONB MD5 checksums, truncated restored
+  `sessions`/`signins`, idempotent migration reapplication).
+- **Unresolved / unverified production boundaries:** Live OAuth providers
+  (GitHub/Google), production Neon grants/quotas, Render Free cold-start/sleep
+  overlap, and real production traffic remain unverified locally. No merge into
+  `main` or deployment was performed.
+- **Ordered next steps (only when approved):**
+  1. Independent verification of all 18 remediations on the final `training-v2`
+     commit and confirmation of green GitHub Actions CI.
+  2. Production backup/restore drill on operator-managed storage before any
+     approved rollout.
+  3. Approved Stage 1 deploy (`WORKSPACE_V2_WRITES=0`), followed by separate
+     approval for Stage 2 (`WORKSPACE_V2_WRITES=1`) per
+     [LAUNCH_CHECKLIST.md](LAUNCH_CHECKLIST.md#training-v2--workspace-v2-staged-rollout-and-rollback-m5).
+
 ## Training V2 · Milestone 5
 
 Implemented on `training-v2` on top of Milestone 4 (`1486964`) across three

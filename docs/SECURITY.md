@@ -4,7 +4,7 @@
 
 - Treat profile data as public and untrusted. Handle validation and URL encoding, fixed upstream endpoints, rejected Codeforces redirects, `https://userpic.codeforces.org/` avatar sanitization, Zod schemas, parameterized SQL, React text rendering and Helmet reduce injection risks. No permissive cross-origin policy is needed. Helmet enables `upgrade-insecure-requests` automatically when `APP_ORIGIN` uses `https://`. Content security policy is a second line of defense. A same-origin script injection could still read the CSRF value and act as a user.
 - See [authentication](AUTHENTICATION.md) for cookie, CSRF, identity and revocation checks. Auth and private routes request no-store. Keep these paths and all callback query strings out of CDN caches, tracing and access logs. Do not record request bodies, tokens, notes or database URLs. Application request logging is disabled. Restrict infrastructure log access and retain only necessary operational metadata.
-- Guest storage is readable by people sharing the browser. Import is optional per handle and leaves a local copy. Practice sends selected filters, up to 200 assignment keys and a feedback number for ranking. Private writes store validated documents with transactional per-account limits (`25` handles max, `1 MB` per workspace, `5 MB` aggregate per account). `GET /api/private/export` pre-checks aggregate size and streams workspaces through a PostgreSQL cursor bounded at `6 MB`. Confirmed account deletion cascades to sessions, identities and private documents. It leaves public data, guest copies and existing backups intact.
+- Guest storage is readable by people sharing the browser (versioned V2 documents under `cf-work-v2:<handle>`, legacy V1 under `cf-work:<handle>` and `cf-plan:<handle>`). Import is optional per handle, reconciles legacy and current keys explicitly, and leaves local copies intact. Adaptive practice (`POST /api/:h/practice`, `Cache-Control: private, no-store`) sends selected options (including optional `includeInteractive`), fail-closed complete private exclusions (up to `48 KB` within a `64 KB` request body cap), bounded recent exposure (up to `200` items), stuck items (up to `100`), and validator-bounded per-category mistake/feedback summaries (up to `500`), without sending journal prose. Private writes store validated documents with transactional per-account limits (`25` handles max, `1 MB` per workspace, `5 MB` aggregate per account). `GET /api/private/export` pre-checks aggregate size and streams workspaces through a PostgreSQL cursor bounded at `6 MB`. Confirmed account deletion cascades to sessions, identities and private documents. It leaves public data, guest copies and existing backups intact.
 - Expired sessions and sign-in flows fail immediately and are cleaned both at sign-in initiation and opportunistically after synchronization demand (`signins(expires)` and `sessions(expires)` indexed). No automatic retention limit exists for profiles or active accounts. Define a backup expiry and deletion policy before launch. Enforce hosting-level storage alerts alongside per-account quotas.
 - Fastify applies a default 180 requests per minute per IP (`60/min` workspace writes, `20/min` account/settings/export/delete, `12/min` login/callback/sync/peers, `24/min` adaptive practice). The sync queue admits `24` waiting profiles globally and at most `3` active (`queued`/`syncing`) profiles per hashed client IP (`profiles.queued_by`). `TRUST_PROXY` defaults to `false` and rejects indiscriminate `true`; behind a reverse proxy, set `TRUST_PROXY` to an exact hop count (`1`–`10`) or explicit trusted proxy IPs/CIDRs and verify real client IP isolation in staging. Strip untrusted forwarding headers at the edge and never expose the origin or database directly.
 
@@ -53,9 +53,12 @@ done
 
 Reapply role grants, honor account deletions since backup and verify disposable account isolation
 before any cutover. Stop the old worker first. Retain only protected copies for a limited period.
-Local PostgreSQL 16 drill succeeded after addressing the default schema collision. Both databases
-had 2 profiles, 2,410 submissions, 11,621 problem records and 0 private workspaces. The drill
-did not exercise hosted grant restrictions, private data restoration or provider disaster recovery.
+Local PostgreSQL 16.16 drills succeeded on both public-only and populated mixed V1/V2 private
+datasets: the latest isolated restore verified 2 profiles, 3 submissions, 3 typed catalog rows,
+2 accounts (`training_handle`/`training_version`), 2 identities, and 2 workspaces (1 V2, 1 V1)
+with identical row counts and ordered JSONB MD5 checksums, truncated restored `sessions` and
+`signins` to 0, and reapplied migrations cleanly. Local drills do not exercise hosted grant
+restrictions, production credentials, or provider disaster recovery.
 
 ## Troubleshooting
 

@@ -79,6 +79,7 @@ node server/migrate.ts && exec node --max-old-space-size=320 server/start.ts
 | HOST | `0.0.0.0` |
 | DATABASE_URL | Secret direct Neon URL from step 2. Production uses certificate-verified TLS and discards URL query options. |
 | TRUST_PROXY | `false` initially. See validation below. |
+| WORKSPACE_V2_WRITES | `0` for Stage 1 (default if unset). Only explicit `1` enables Stage 2 V2 upgrades; invalid values fail startup. |
 | APP_ORIGIN | Exact assigned origin such as `https://YOUR-SERVICE.onrender.com` without trailing slash. Set after first deploy if unknown. |
 
 Let Render set PORT. Leave VITEST and DISABLE_WORKER unset. Never use VITE_ for any credential.
@@ -202,33 +203,56 @@ table lock. One direct worker connection plus three API slots remains the limit.
 Milestone 5 introduces strict dual-version (`V1` + `V2`) workspace JSONB
 validation with zero SQL schema changes beyond migration 008. Because an older
 strict V1-only release rejects V2 JSONB documents (`schemaVersion: 2`), deploy
-M5 in two stages and verify backups before enabling V2 writes:
+M5 in two explicitly gated stages and verify backups before enabling V2 writes:
+
+- **Fail-safe activation rule (`WORKSPACE_V2_WRITES`):** Missing/unset or `0`
+  disables upgrades (`writerVersion: 1`). Only explicit `1` enables Stage 2
+  upgrades (`writerVersion: 2`). Any other configured value fails startup
+  immediately. Missing server capability metadata is treated conservatively as
+  `writerVersion: 1` on the client. Both authenticated and guest workspaces
+  honor Stage 1 vs Stage 2 coherently.
 
 1. **Backup & restore verification:** Take a fresh PostgreSQL backup following
    the [backup procedure](SECURITY.md#backup-and-restore-exercise) and verify a
-   clean restore into a disposable database, confirming `accounts` and
-   `workspaces` counts before touching production.
-2. **Stage 1 — Dual-reader deploy (`WORKSPACE_V2_WRITES=0`):**
-   - Set `WORKSPACE_V2_WRITES=0` in Render environment variables and deploy the
-     M5 commit.
+   clean restore into a disposable database, confirming `accounts`,
+   `workspaces` counts, and JSONB checksums before touching production.
+2. **Stage 1 — Dual-reader deploy (`WORKSPACE_V2_WRITES=0`, pinned in `render.yaml`):**
+   - Keep `WORKSPACE_V2_WRITES=0` (or unset) in Render environment variables and
+     deploy the reviewed release commit.
    - Verify `/api/auth/session` reports `workspaceSchema: { readerVersion: 2, writerVersion: 1 }`.
-   - Confirm existing V1 workspaces load cleanly, edits persist in strict V1
-     format, exports succeed, and V1→V2 upgrade writes are fenced (`409`).
-   - While in Stage 1 (zero V2 rows written), rollback to the prior M4 release
-     is safe because all persisted documents remain strict V1.
-3. **Stage 2 — Enable V2 writes (`WORKSPACE_V2_WRITES=1` or unset):**
-   - Remove `WORKSPACE_V2_WRITES=0` (or set `WORKSPACE_V2_WRITES=1`) and
-     restart the Render service.
+   - Confirm existing V1 cloud and guest workspaces load cleanly in lossless V1
+     compatibility mode (incompatible V2 controls disabled with explanation;
+     zero lossy projection; guests keep writing strict V1 to `cf-work:<handle>`
+     without creating `cf-work-v2:<handle>`), exports succeed, and V1→V2
+     upgrade writes are fenced (`409`).
+   - While in Stage 1, rollback to the prior M4 release is safe **only if zero
+     V2 cloud rows and zero V2 guest documents (`cf-work-v2:<handle>`) were
+     written**. Prefer staying on a known-good dual-reader build.
+3. **Stage 2 — Explicit enablement (`WORKSPACE_V2_WRITES=1`):**
+   - Requires separate release approval. Explicitly set `WORKSPACE_V2_WRITES=1`
+     (never rely on an unset variable) and restart the Render service.
    - Verify `/api/auth/session` reports `workspaceSchema: { readerVersion: 2, writerVersion: 2 }`.
-   - Confirm upgraded workspaces persist `schemaVersion: 2`, stale V1 tabs are
-     fenced with `409` on write, guest imports preserve cloud-wins and quotas,
+   - Confirm upgraded cloud workspaces persist `schemaVersion: 2`, upgraded
+     guest workspaces isolate V2 data under `cf-work-v2:<handle>` (leaving
+     `cf-work:<handle>` and `cf-plan:<handle>` intact), stale V1 tabs are
+     fenced with `409`, mixed guest imports reconcile legacy + modern keys with
+     active-session conflict detection (`409`) and quota enforcement (`422`/`413`),
      and `/api/private/export` streams V2 workspaces intact.
-4. **Rollback boundary after Stage 2:**
+4. **Rollback boundary & incident response after Stage 2:**
    - **Do NOT roll back to a pre-M5 strict V1-only server after any V2 write
      has occurred** — older strict V1 readers reject `schemaVersion: 2` JSONB
      documents and would lock affected users out of their workspaces.
-   - If an incident occurs after Stage 2, either **fix forward** on a dual-reader
-     build or set `WORKSPACE_V2_WRITES=0` (which stops new V1→V2 upgrades while
-     continuing to read existing V2 workspaces safely). Full rollback to pre-M5
-     requires restoring the verified pre-Stage-2 database backup (losing post-backup
-     writes).
+   - **Disabling new upgrades ≠ freezing all existing V2 writes:** Setting
+     `WORKSPACE_V2_WRITES=0` stops *new* V1→V2 cloud and guest upgrades while
+     intentionally continuing to allow safe reads and writes on already-upgraded
+     V2 workspaces (so upgraded users are not locked out or downgraded).
+   - **If V2 mutations themselves become unsafe during an incident:**
+     1. Immediately set `WORKSPACE_V2_WRITES=0` to stop further V1→V2 upgrades.
+     2. Freeze unsafe mutations separately (suspend the Render web service or
+        deploy a targeted read-only/fixed dual-reader hotfix) rather than
+        rolling back to a pre-M5 strict V1 binary.
+     3. Preserve the latest database state and take a fresh backup before any
+        remediation. Fix forward on a dual-reader build.
+     4. Never replace the live dataset with a pre-Stage-2 dump as a routine
+        rollback; a point-in-time restore requires explicit reconciliation of
+        all post-backup writes and account deletions before resuming service.
