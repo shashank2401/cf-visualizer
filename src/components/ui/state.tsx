@@ -80,24 +80,20 @@ export function MetricCard({
   tooltip?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col justify-between gap-1 bg-card px-4 py-3.5">
+    <div className="flex flex-col justify-between gap-1 bg-card p-4 xl:p-5">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-muted">
-          {label}
-        </span>
+        <span className="eyebrow">{label}</span>
         {tooltip}
       </div>
       <div
         className={cn(
-          "font-mono text-2xl font-semibold tracking-tight text-fg tabular-nums",
+          "font-mono text-2xl xl:text-[28px] font-semibold tracking-tight text-fg tabular-nums",
           valueClassName,
         )}
       >
         {value}
       </div>
-      {subtext && (
-        <div className="text-xs text-muted truncate">{subtext}</div>
-      )}
+      {subtext && <div className="text-xs text-muted">{subtext}</div>}
     </div>
   );
 }

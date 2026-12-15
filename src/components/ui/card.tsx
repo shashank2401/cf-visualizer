@@ -1,19 +1,8 @@
 import type { HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
-export function Card({
-  className,
-  ...props
-}: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn(
-        "min-w-0 rounded-lg border border-border bg-card text-fg",
-        className,
-      )}
-      {...props}
-    />
-  );
+export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("min-w-0 panel text-fg", className)} {...props} />;
 }
 
 export function CardHeader({
@@ -50,9 +39,7 @@ export function CardDescription({
   className,
   ...props
 }: HTMLAttributes<HTMLParagraphElement>) {
-  return (
-    <p className={cn("text-xs text-muted", className)} {...props} />
-  );
+  return <p className={cn("text-xs text-muted", className)} {...props} />;
 }
 
 export function CardContent({
