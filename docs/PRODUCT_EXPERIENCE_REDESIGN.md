@@ -6,6 +6,14 @@
 - **Scope:** Frontend-only product experience, information architecture, visual design system, copy, and interaction redesign (`src/`). Zero backend API changes, zero database migrations, zero new paid services (`₹0` hosting strictly preserved).
 - **Preservation mandate:** Preserve 100% of existing API contracts (`server/api.ts`), authentication/CSRF/Origin security boundaries (`server/auth.ts`, `server/github.ts`), guest/cloud storage isolation & Web Locks (`src/guestStorage.ts`, `server/workspace.ts`), V1/V2 staged rollout compatibility (`WORKSPACE_V2_WRITES`), RV-01–RV-18 safety guards, analytical formulas (`server/analytics.ts`, `server/assessment.ts`, `server/recommend.ts`, `server/learning.ts`), and honest data/model disclosures.
 
+> ### Creative Freedom & Craftsmanship Mandate for Astra
+> - **Conceptual references, not pixel blueprints:** Treat the interactive prototype (`cf_intelligence_prototype.html`), generated mockups, ASCII wireframes, and starter design tokens in this document as **conceptual UX and information-architecture references**, not rigid pixel-perfect implementation requirements.
+> - **Significantly higher visual bar:** The final shipped application should achieve a **substantially higher level of visual polish, craftsmanship, and distinctive product identity** than the prototype. It must **not** feel like a generic SaaS/dashboard template or a collection of uniform stock cards.
+> - **Full creative latitude on craft:** Astra is explicitly empowered—and expected—to improve layouts, visual hierarchy, typography, spacing, color harmony, surface depth, charts/data visualizations, microcopy, and micro-interactions wherever a sharper, more cohesive, more memorable, and more intuitive experience can be achieved.
+> - **What stays firm vs. what stays fluid:**
+>   - **Firm:** Core UX architecture (unified shell separating `My Training` and `Explore Public`), 3-layer progressive disclosure (Insight → Evidence → Model), plain-language communication, explicit Official vs. Estimated vs. Journal provenance, spoiler safety, responsive/WCAG AA rigor, and all backend/security/persistence/V1–V2 invariants.
+>   - **Fluid:** Exact visual styling, component geometry, chart aesthetics, palette refinements, typographic cadence, layout proportions, and interaction polish—push these to genuine flagship-product quality.
+
 ---
 
 ## 1. Current Experience Audit
@@ -375,8 +383,10 @@ Replaces both the shell markup inside `Dashboard.tsx` and the separate shell ins
 
 ## 6. Visual Design System & Interaction Language
 
-### 6.1 Color Tokens (`src/index.css`)
-Drop-in upgrade to existing CSS custom properties (`[data-theme="light"]` & `[data-theme="dark"]`, zero new runtime dependencies):
+> **Baseline, not ceiling:** The tokens, typography scale, and surface rules below define a disciplined starting baseline. Astra has full creative freedom to refine palette nuance, surface depth, typographic presence, data-visualization craft (charts, gauges, heatmaps, contest timelines), spacing rhythm, and tactile micro-interactions to build a **distinctive, cohesive, premium competitive-programming identity** rather than a generic dashboard template.
+
+### 6.1 Starter Color Tokens (`src/index.css`)
+Suggested upgrade to existing CSS custom properties (`[data-theme="light"]` & `[data-theme="dark"]`, zero new runtime dependencies):
 
 | Token | Light ("Editorial Paper") | Dark ("Obsidian Studio") | Usage |
 |---|---|---|---|
@@ -474,12 +484,13 @@ Drop-in upgrade to existing CSS custom properties (`[data-theme="light"]` & `[da
 
 ## 9. Visual Mockups & Interactive Prototype Reference
 
-### Accompanying Design Artifacts
-Alongside this specification, three visual design mockups and a clickable multi-screen interactive HTML prototype were produced during the design phase:
-- **Interactive Prototype:** `cf_intelligence_prototype.html` (standalone clickable prototype demonstrating the unified `AppShell`, `Today`, `Overview`, grouped `Skill Map` with expandable bands + `How estimates work`, `Practice` active runner + quick-start builder, `Focus Review` card grading, `Filters` popover, `⌘K` palette, and `Data & model info` modal).
-- **Visual Mockups:** `redesign_today_hub` (Dark Obsidian Today hub), `redesign_skill_map` (Light Editorial grouped Skill Map), and `redesign_practice_review` (Dark Obsidian Active Practice Session). *(Note: ignore incidental generative-image artifacts such as a "PRO" badge—CF Intelligence is strictly free / ₹0).*
+### Accompanying Design Artifacts (Conceptual References Only)
+Alongside this specification, three visual design mockups and a clickable multi-screen interactive HTML prototype were produced during the design phase to validate information architecture and interaction flow:
+- **Interactive Prototype:** `cf_intelligence_prototype.html` (conceptual UX reference demonstrating the unified `AppShell`, `Today`, `Overview`, grouped `Skill Map` with expandable bands + `How estimates work`, `Practice` active runner + quick-start builder, `Focus Review` card grading, `Filters` popover, `⌘K` palette, and `Data & model info` modal).
+- **Visual Mockups:** `redesign_today_hub` (Dark Obsidian Today hub), `redesign_skill_map` (Light Editorial grouped Skill Map), and `redesign_practice_review` (Dark Obsidian Active Practice Session). *(Ignore incidental generative-image artifacts such as a "PRO" badge—CF Intelligence is strictly free / ₹0).*
+- **Implementation expectation:** Do **not** copy the prototype or mockups pixel-for-pixel. Use them to align on hierarchy and user flow, then push the real React/Tailwind/Recharts implementation substantially further in visual refinement, typographic craft, chart elegance, color nuance, and distinctive product identity.
 
-### Embedded Structural Wireframes (Authoritative Reference for Astra)
+### Embedded Structural Wireframes (Directional Layout Reference)
 
 #### A. Unified AppShell (`≥ 1024px`)
 ```text
@@ -585,6 +596,7 @@ Before editing any view, Astra should review selector expectations across `e2e/w
 - [ ] Switching between `My Training` and `Explore Public` keeps the exact same `AppShell` frame with unmistakable visual distinction between personal workspace handle and inspected public handle.
 
 ### Visual Quality & Responsiveness
+- [ ] Delivers a distinctive, cohesive, flagship-grade product identity with refined visual hierarchy, surface craft, custom chart polish, and micro-interactions—never reading as a generic dashboard template or literal copy of the wireframe prototype.
 - [ ] Both Light (`Editorial Paper`) and Dark (`Obsidian Studio`) themes pass WCAG 2.1 AA contrast (`≥ 4.5:1` text, `≥ 3:1` UI/charts).
 - [ ] Verified visually at `1440×900`, `1024×768`, `768×1024`, and `390×844` with zero horizontal page overflow.
 - [ ] At `390×844` mobile, KPI strip (Overview) and "Your next move" hero (Today) render cleanly above the fold without filter forms pushing them off-screen.
