@@ -89,8 +89,11 @@ async function routeMockPublicProfile(page: Page, handle: string) {
 }
 
 async function loginAndConfirmHandle(page: Page, subject: string, handle: string) {
-  await page.goto(`/fixture/session/${subject}`);
-  await page.waitForURL(/\?account=1/);
+  // Share the fixture cookie without loading the unrelated settings page.
+  const login = await page.request.get(`/fixture/session/${subject}`, {
+    maxRedirects: 0,
+  });
+  expect(login.status()).toBe(302);
   await page.goto(`/u/${handle}/revision`);
   await page.getByRole("button", { name: "Confirm training handle" }).click();
   await page.waitForURL("**/training/revision");
@@ -325,7 +328,7 @@ test("RV-08: keeps WrapUpDialog open with drafts intact on rejected/failed saves
     ],
   });
 
-  // Fail first PUT with 400, second with 500, let third succeed
+  // Reject with 400, 500 and 409 before allowing a retry
   let putAttempts = 0;
   await page.route("**/api/private/workspace/sample", async (route) => {
     if (route.request().method() !== "PUT") return route.continue();
@@ -340,6 +343,12 @@ test("RV-08: keeps WrapUpDialog open with drafts intact on rejected/failed saves
       return route.fulfill({
         status: 500,
         json: { error: "Transient server failure" },
+      });
+    }
+    if (putAttempts === 3) {
+      return route.fulfill({
+        status: 409,
+        json: { error: "Workspace conflict" },
       });
     }
     return route.continue();
@@ -368,7 +377,11 @@ test("RV-08: keeps WrapUpDialog open with drafts intact on rejected/failed saves
   await expect(dialog.getByRole("alert")).toContainText("Transient server failure");
   await expect(input).toHaveValue(takeaway500);
 
-  // Attempt 3 -> succeeds without retyping!
+  await dialog.getByRole("button", { name: "Confirm & complete" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Workspace conflict");
+  await expect(input).toHaveValue(takeaway500);
+
+  // Attempt 4 -> succeeds without retyping!
   await dialog.getByRole("button", { name: "Confirm & complete" }).click();
   await expect(dialog).toHaveCount(0);
 

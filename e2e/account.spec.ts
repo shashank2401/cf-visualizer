@@ -8,6 +8,15 @@ test("real session cookies, guest import, switching, restored notes and deletion
   await page.route(/\/assets\/[\w.-]+\.(?:js|css|woff2)$/, (route) =>
     route.fulfill({ path: "dist" + new URL(route.request().url()).pathname }),
   );
+  // Serve only static files locally. Keep every OAuth redirect and API call real.
+  await page.route("**/favicon.svg", (route) =>
+    route.fulfill({ path: "dist/favicon.svg" }),
+  );
+  await page.route(
+    (url) => url.origin === "http://127.0.0.1:3187" &&
+      (url.pathname === "/" || /^\/(training|u)\//.test(url.pathname)),
+    (route) => route.fulfill({ path: "dist/index.html" }),
+  );
   await page.goto("/");
   await page.getByRole("button", { name: "Guest" }).click();
   await expect(page.getByText("Continue with Google")).toHaveAttribute(

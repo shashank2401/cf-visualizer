@@ -86,8 +86,11 @@ async function setServerV2Writes(page: Page, mode: "0" | "1" | "unset") {
 }
 
 async function loginAndConfirmHandle(page: Page, subject: string, handle: string) {
-  await page.goto(`/fixture/session/${subject}`);
-  await page.waitForURL(/\?account=1/);
+  // Share the fixture cookie without loading the unrelated settings page.
+  const login = await page.request.get(`/fixture/session/${subject}`, {
+    maxRedirects: 0,
+  });
+  expect(login.status()).toBe(302);
   await page.goto(`/u/${handle}/revision`);
   await page.getByRole("button", { name: "Confirm training handle" }).click();
   await page.waitForURL("**/training/revision");
@@ -187,6 +190,10 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
   await tabA.getByRole("button", { name: "Save note" }).first().click();
   await expect(tabA.getByRole("button", { name: "Save note" }).first()).toBeDisabled();
 
+  await expect.poll(() => tabA.evaluate(() =>
+    JSON.parse(localStorage["cf-work-v2:sample"]).notes["1/B"].note,
+  )).toBe("Tab A saved edit");
+
   // Tab B tries to save stale state -> rejected cleanly without overwriting Tab A!
   await tabB.getByLabel("Mistake journal").first().fill("Tab B stale overwrite");
   await tabB.getByRole("button", { name: "Save note" }).first().click();
@@ -214,13 +221,17 @@ test("RV-01: isolates V2 guest data under cf-work-v2, survives legacy cf-work ov
   await tabA.getByLabel("Mistake journal").fill("Stage 1 guest note");
   await tabA.getByRole("button", { name: "Save note" }).click();
   await expect(tabA.getByRole("button", { name: "Save note" })).toBeDisabled();
-  const stage1Stored = await tabA.evaluate(() => ({
+  // Busy also disables Save. Wait for the actual commit before asserting.
+  await expect.poll(() => tabA.evaluate(() => ({
     v2: localStorage.getItem("cf-work-v2:stage1g"),
     v1: JSON.parse(localStorage.getItem("cf-work:stage1g") || "null"),
-  }));
-  expect(stage1Stored.v2).toBeNull();
-  expect(stage1Stored.v1.schemaVersion).toBeUndefined();
-  expect(stage1Stored.v1.notes["1/A"].note).toBe("Stage 1 guest note");
+  }))).toEqual({
+    v2: null,
+    v1: {
+      ...seedV1,
+      notes: { "1/A": { ...seedV1.notes["1/A"], note: "Stage 1 guest note" } },
+    },
+  });
 });
 
 test("RV-02: refuses 501st review before mutation, preserving history, due date, version, draft and export for V1 and V2", async ({

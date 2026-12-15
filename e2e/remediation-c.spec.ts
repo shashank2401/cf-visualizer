@@ -47,8 +47,11 @@ async function routeBuiltAssets(page: Page) {
 }
 
 async function loginAndConfirmHandle(page: Page, subject: string, handle: string) {
-  await page.goto(`/fixture/session/${subject}`);
-  await page.waitForURL(/\?account=1/);
+  // Share the fixture cookie without loading the unrelated settings page.
+  const login = await page.request.get(`/fixture/session/${subject}`, {
+    maxRedirects: 0,
+  });
+  expect(login.status()).toBe(302);
   await page.goto(`/u/${handle}/practice`);
   await page.getByRole("button", { name: "Confirm training handle" }).click();
   await page.waitForURL("**/training/practice");
