@@ -46,7 +46,13 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/**", (route) => {
     const [, , h, action] = new URL(route.request().url()).pathname.split("/");
     if (h === "auth")
-      return route.fulfill({ json: { enabled: false, user: null } });
+      return route.fulfill({
+        json: {
+          enabled: false,
+          user: null,
+          workspaceSchema: { readerVersion: 2, writerVersion: 2 },
+        },
+      });
     const status = {
       state: "complete",
       info: { handle: h },

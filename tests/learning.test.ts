@@ -6,11 +6,14 @@ import {
   MIN_EASE,
   SessionConflictError,
   abandonSession,
+  abandonV1Session,
   addBookmark,
   applyReview,
+  applyV1Review,
   canGraduateMastered,
   canStartSession,
   clearAssignmentOutcome,
+  clearV1Assignment,
   computeMistakeIntelligence,
   computeNextSchedule,
   computeTrainingProgress,
@@ -18,19 +21,30 @@ import {
   detectPublicAcCandidate,
   dismissPublicAc,
   finishSessionWithWrapUp,
+  finishV1Session,
   partitionRevisionQueue,
+  patchV1AssignmentFeedback,
   postponeNote,
+  postponeV1Note,
   reactivateNote,
   recordAssignmentOutcome,
+  recordV1Assignment,
   retireAsMastered,
   startSession,
+  startV1Session,
+  updateV1NoteMeta,
 } from "../server/learning.ts";
 import {
+  MAX_REVIEWS,
+  SessionLifecycleError,
+  WorkspaceLimitError,
   buildPracticeSignals,
   classifyAssignment,
+  documentSchemaVersion,
   isAssignmentCompleted,
   normalizeNote,
   workspace,
+  workspaceV1,
   type Workspace,
   type WorkspaceAssignment,
   type WorkspaceV1,
@@ -972,5 +986,224 @@ describe("M5C closed feedback loop, mistake intelligence, and progress analytics
     expect(tParse).toBeLessThan(1500);
     expect(tSignals).toBeLessThan(250);
     expect(tLearning).toBeLessThan(250);
+  });
+});
+
+describe("Checkpoint A regressions (RV-02, RV-03, RV-05)", () => {
+  it("RV-02: allows 499->500 review and rejects 501st review without mutating state for V1 and V2", () => {
+    const baseReviewsV2 = Array.from({ length: MAX_REVIEWS - 1 }, (_, i) => ({
+      id: `rev-seed-${i}`,
+      at: T0 - (MAX_REVIEWS - i) * 60_000,
+      ok: true,
+      grade: "good" as const,
+      assisted: false,
+    }));
+    const v2Doc: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {
+        "1900/A": {
+          p: mkProblem(1900, "A"),
+          note: "Existing note",
+          mistake: "Edge case",
+          assisted: false,
+          stage: 3,
+          due: T0 + DAY_MS,
+          kind: "revision",
+          state: "active",
+          ease: 2.15,
+          intervalDays: 5,
+          lapses: 0,
+          everCompleted: true,
+          reviews: baseReviewsV2,
+        },
+      },
+      sessions: [],
+    };
+    const at500V2 = applyReview(v2Doc, "1900/A", "hard", T0 + 1000);
+    expect(at500V2.notes["1900/A"].reviews).toHaveLength(MAX_REVIEWS);
+    const snapshotV2 = JSON.stringify(at500V2);
+    const oldestAtV2 = at500V2.notes["1900/A"].reviews![MAX_REVIEWS - 1].at;
+
+    // 501st review must throw before mutating anything
+    expect(() =>
+      applyReview(at500V2, "1900/A", "hard", T0 + 2000, {
+        noteDraft: "Unsaved draft",
+      }),
+    ).toThrow(WorkspaceLimitError);
+    expect(JSON.stringify(at500V2)).toBe(snapshotV2);
+    expect(at500V2.notes["1900/A"].reviews![MAX_REVIEWS - 1].at).toBe(
+      oldestAtV2,
+    );
+
+    // Same for V1 binary reviews
+    const baseReviewsV1 = Array.from({ length: MAX_REVIEWS - 1 }, (_, i) => ({
+      at: T0 - (MAX_REVIEWS - i) * 60_000,
+      ok: true,
+    }));
+    const v1Doc: WorkspaceV1 = {
+      notes: {
+        "1900/A": {
+          p: mkProblem(1900, "A"),
+          note: "Legacy note",
+          mistake: "Other",
+          assisted: false,
+          stage: 2,
+          due: T0 + DAY_MS,
+          reviews: baseReviewsV1,
+        },
+      },
+      sessions: [],
+    };
+    const at500V1 = applyV1Review(v1Doc, "1900/A", true, T0 + 1000);
+    expect(documentSchemaVersion(at500V1)).toBe(1);
+    expect(at500V1.notes["1900/A"].reviews).toHaveLength(MAX_REVIEWS);
+    const snapshotV1 = JSON.stringify(at500V1);
+    const oldestAtV1 = at500V1.notes["1900/A"].reviews![MAX_REVIEWS - 1].at;
+
+    expect(() =>
+      applyV1Review(at500V1, "1900/A", true, T0 + 2000, "Unsaved V1 draft"),
+    ).toThrow(WorkspaceLimitError);
+    expect(JSON.stringify(at500V1)).toBe(snapshotV1);
+    expect(at500V1.notes["1900/A"].reviews![MAX_REVIEWS - 1].at).toBe(
+      oldestAtV1,
+    );
+  });
+
+  it("RV-03: Stage 1 V1 helpers produce strictly lossless V1 documents with zero V2 fields", () => {
+    const v1Doc: WorkspaceV1 = {
+      notes: {
+        "1900/A": {
+          p: mkProblem(1900, "A"),
+          note: "Initial",
+          mistake: "Other",
+          assisted: false,
+          stage: 0,
+          due: 0,
+        },
+      },
+      sessions: [
+        {
+          id: S1,
+          state: "Planned",
+          created: T0,
+          settings: baseSettings,
+          items: [
+            { p: mkProblem(1900, "A"), role: "Warmup" },
+            { p: mkProblem(1900, "B"), role: "Core" },
+          ],
+        },
+      ],
+    };
+
+    let d = startV1Session(v1Doc, S1, T0 + 1000);
+    d = recordV1Assignment(d, S1, 0, "Manual", T0 + 2000);
+    d = patchV1AssignmentFeedback(d, S1, 0, "Right");
+    d = recordV1Assignment(d, S1, 1, "Editorial", T0 + 3000);
+    d = clearV1Assignment(d, S1, 1);
+    d = recordV1Assignment(d, S1, 1, "Public AC", T0 + 4000);
+    d = finishV1Session(d, S1, T0 + 5000);
+    d = updateV1NoteMeta(d, "1900/A", {
+      note: "Updated V1",
+      mistake: "Edge case",
+      assisted: true,
+    });
+    d = postponeV1Note(d, "1900/A", 2, T0 + 6000);
+    d = applyV1Review(d, "1900/A", true, T0 + 7000, "Reviewed V1");
+
+    expect(documentSchemaVersion(d)).toBe(1);
+    expect(workspaceV1.safeParse(d).success).toBe(true);
+    expect(d.sessions[0].state).toBe("Completed");
+    expect(d.sessions[0].items[0]).toMatchObject({
+      method: "Manual",
+      feedback: "Right",
+      done: T0 + 2000,
+    });
+    expect(d.sessions[0].items[1]).toMatchObject({
+      method: "Public AC",
+      done: T0 + 4000,
+    });
+    expect(d.notes["1900/A"].note).toBe("Reviewed V1");
+    expect(d.notes["1900/A"].reviews).toEqual([{ at: T0 + 7000, ok: true }]);
+  });
+
+  it("RV-05: guards terminal transitions, restarting closed sessions, and duplicate finalization", () => {
+    const planned = makePlannedDoc();
+    // Cannot finalize a Planned session before starting
+    expect(() => finishSessionWithWrapUp(planned, S1, undefined, T0 + 1000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() =>
+      recordAssignmentOutcome(
+        planned,
+        S1,
+        0,
+        { outcome: "solved_independent" },
+        T0 + 1000,
+      ),
+    ).toThrow(SessionLifecycleError);
+
+    const active = startSession(planned, S1, T0 + 1000);
+    // Starting an already-active session throws
+    expect(() => startSession(active, S1, T0 + 2000)).toThrow(
+      SessionLifecycleError,
+    );
+    const completed = finishSessionWithWrapUp(active, S1, undefined, T0 + 3000);
+
+    // Cannot restart, re-finalize, abandon, or edit a Completed session
+    expect(canStartSession(completed, S1).allowed).toBe(false);
+    expect(() => startSession(completed, S1, T0 + 4000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() =>
+      finishSessionWithWrapUp(completed, S1, undefined, T0 + 4000),
+    ).toThrow(SessionLifecycleError);
+    expect(() => abandonSession(completed, S1, T0 + 4000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() =>
+      recordAssignmentOutcome(
+        completed,
+        S1,
+        0,
+        { outcome: "solved_independent" },
+        T0 + 4000,
+      ),
+    ).toThrow(SessionLifecycleError);
+
+    // Same for Abandoned session & V1 helpers
+    const abandoned = abandonSession(completed, S2, T0 + 5000);
+    expect(() => startSession(abandoned, S2, T0 + 6000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() => abandonSession(abandoned, S2, T0 + 6000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() =>
+      finishSessionWithWrapUp(abandoned, S2, undefined, T0 + 6000),
+    ).toThrow(SessionLifecycleError);
+
+    const v1Planned: WorkspaceV1 = {
+      notes: {},
+      sessions: [
+        {
+          id: S1,
+          state: "Planned",
+          created: T0,
+          settings: baseSettings,
+          items: [{ p: mkProblem(1900, "A"), role: "Warmup" }],
+        },
+      ],
+    };
+    const v1Active = startV1Session(v1Planned, S1, T0 + 1000);
+    const v1Done = finishV1Session(v1Active, S1, T0 + 2000);
+    expect(() => startV1Session(v1Done, S1, T0 + 3000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() => finishV1Session(v1Done, S1, T0 + 3000)).toThrow(
+      SessionLifecycleError,
+    );
+    expect(() => abandonV1Session(v1Done, S1, T0 + 3000)).toThrow(
+      SessionLifecycleError,
+    );
   });
 });

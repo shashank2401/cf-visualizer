@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import postgres from "postgres";
 import { z } from "zod";
+import { parseV2WritesFlag } from "./workspace.ts";
 export type TrustProxy =
   boolean | string[] | ((address: string, hop: number) => boolean);
 const proxyKeywords = new Set(["loopback", "linklocal", "uniquelocal"]);
@@ -57,6 +58,10 @@ export const config = z
       .string()
       .optional()
       .transform((v) => parseTrustProxy(v)),
+    WORKSPACE_V2_WRITES: z
+      .string()
+      .optional()
+      .transform((v) => parseV2WritesFlag(v)),
   })
   .parse(process.env);
 const production = process.env.NODE_ENV === "production";

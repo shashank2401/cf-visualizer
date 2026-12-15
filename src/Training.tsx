@@ -16,23 +16,34 @@ import { useData } from "./data";
 import { drillOptions, type Section } from "./trainingRoutes";
 import { Clock, Identity, privateRequest } from "./Account";
 import {
+  abandonActiveSessionPreservingSchema,
   abandonSession,
+  abandonV1Session,
   addBookmark,
   applyReview,
+  applyV1Review,
   clearAssignmentOutcome,
+  clearV1Assignment,
   computeMistakeIntelligence,
   computeTrainingProgress,
   dismissPublicAc,
   finishSessionWithWrapUp,
+  finishV1Session,
   getActiveSession,
+  getActiveSessions,
   partitionRevisionQueue,
   patchAssignmentMeta,
+  patchV1AssignmentFeedback,
   postponeNote,
+  postponeV1Note,
   problemId,
   reactivateNote,
   recordAssignmentOutcome,
+  recordV1Assignment,
   retireAsMastered,
   startSession,
+  startV1Session,
+  updateV1NoteMeta,
   type EvidenceMap,
   type PartitionedQueueItem,
 } from "../server/learning";
@@ -40,13 +51,25 @@ import {
   buildPracticeSignals,
   documentSchemaVersion,
   upgradeToV2,
-  workspace,
   workspaceV1,
   type Options,
   type Workspace,
   type WorkspaceNote,
   type WorkspaceSession,
+  type WorkspaceV1,
 } from "../server/workspace";
+import {
+  buildGuestImportDocument,
+  computeLegacyDivergence,
+  dismissLegacyDivergence,
+  inspectGuestImport,
+  isGuestHandleKey,
+  mergeNonConflictingLegacy,
+  readGuestWorkspace,
+  writeGuestWorkspace,
+  type GuestImportPreview,
+  type LegacyDivergence,
+} from "./guestStorage";
 import type { Problem } from "../server/cf";
 import type {
   RecommendationItemV2,
@@ -106,6 +129,12 @@ type RevFilter =
   | "mastered"
   | "all";
 
+type ImportConflictState = {
+  guestPayload: Workspace;
+  cloudActive: WorkspaceSession;
+  guestActive: WorkspaceSession;
+};
+
 const empty = (): Workspace => ({ notes: {}, sessions: [] });
 
 const defaults: Options = {
@@ -128,17 +157,6 @@ const descriptions = [
   "Revisit unresolved official contest attempts (with labeled virtual fallback).",
 ];
 
-function guestData(storage: string): Workspace {
-  const current = localStorage.getItem(storage);
-  if (current) return JSON.parse(current);
-  return {
-    ...empty(),
-    notes: JSON.parse(
-      localStorage.getItem(storage.replace("cf-work:", "cf-plan:")) ?? "{}",
-    ),
-  };
-}
-
 function sessionBadgeVariant(
   state: WorkspaceSession["state"],
 ): "positive" | "accent" | "warning" | "outline" {
@@ -146,49 +164,6 @@ function sessionBadgeVariant(
   if (state === "Active") return "accent";
   if (state === "Abandoned") return "outline";
   return "warning";
-}
-
-/**
- * Keeps Stage 1 dual-reader-only servers (`WORKSPACE_V2_WRITES=0`) functional
- * by projecting a V2 draft back to strict V1 only when the server explicitly
- * reports `writerVersion === 1` and the stored cloud document is still V1.
- */
-function projectForStage1V1(doc: Workspace): Workspace {
-  const notes: Record<string, unknown> = {};
-  for (const [k, raw] of Object.entries(doc.notes)) {
-    const n = raw as WorkspaceNote;
-    notes[k] = {
-      p: n.p,
-      note: n.note,
-      mistake: n.mistake,
-      assisted: n.assisted,
-      stage: n.stage,
-      due: n.due,
-      ...(n.reviews
-        ? { reviews: n.reviews.map((r) => ({ at: r.at, ok: r.ok })) }
-        : {}),
-    };
-  }
-  const sessions = doc.sessions.map((s) => ({
-    id: s.id,
-    created: s.created,
-    ...(s.started !== undefined ? { started: s.started } : {}),
-    ...(s.ended !== undefined ? { ended: s.ended } : {}),
-    state: s.state,
-    settings: s.settings,
-    items: s.items.map((item) => ({
-      p: item.p,
-      role: item.role,
-      ...(item.done !== undefined ? { done: item.done } : {}),
-      ...(item.method !== undefined ? { method: item.method } : {}),
-      ...(item.feedback !== undefined ? { feedback: item.feedback } : {}),
-    })),
-  }));
-  return workspaceV1.parse({
-    notes,
-    sessions,
-    ...(doc.settings ? { settings: doc.settings } : {}),
-  });
 }
 
 export default function Training({
@@ -207,18 +182,35 @@ export default function Training({
   const identity = useContext(Identity)!;
   const [user] = useState(identity.user);
   const zone = useContext(Clock);
-  const storage = "cf-work:" + h.toLowerCase();
 
-  const [guest] = useState(() => {
-    try {
-      return workspace.parse(guestData(storage));
-    } catch {
-      return null;
-    }
-  });
+  const [initialGuest] = useState(() => (user ? null : readGuestWorkspace(h)));
+  const [importPreview] = useState<GuestImportPreview | null>(() =>
+    user ? inspectGuestImport(h) : null,
+  );
+  const [includeLegacyOnly, setIncludeLegacyOnly] = useState(true);
+  const [importConflict, setImportConflict] =
+    useState<ImportConflictState | null>(null);
+
+  const [guestSourceKey, setGuestSourceKey] = useState<string | null>(() =>
+    initialGuest?.ok ? initialGuest.sourceKey : null,
+  );
+  const [guestRaw, setGuestRaw] = useState<string | null>(() =>
+    initialGuest?.ok ? initialGuest.raw : null,
+  );
+  const [guestExternalChanged, setGuestExternalChanged] = useState(false);
+  const [legacyDivergence, setLegacyDivergence] =
+    useState<LegacyDivergence | null>(() =>
+      initialGuest?.ok ? initialGuest.legacyDivergence : null,
+    );
 
   const [snapshot, set] = useState<Snapshot | undefined>(() =>
-    user || !guest ? undefined : { version: 0, document: guest },
+    user || !initialGuest?.ok
+      ? undefined
+      : {
+          version: 0,
+          schemaVersion: documentSchemaVersion(initialGuest.doc),
+          document: initialGuest.doc,
+        },
   );
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
@@ -231,6 +223,20 @@ export default function Training({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const doc = snapshot?.document ?? empty();
+  const existingSchema = documentSchemaVersion(doc);
+  const sessionWriter = identity.workspaceSchema?.writerVersion;
+  // Conservative default: missing or unknown server capability stays Stage 1 (writerVersion = 1).
+  const serverWriter: 1 | 2 = user
+    ? snapshot?.writerVersion === 2 &&
+      (sessionWriter === undefined || sessionWriter === 2)
+      ? 2
+      : 1
+    : sessionWriter === 2
+      ? 2
+      : 1;
+  const v1Locked = serverWriter === 1 && existingSchema === 1;
+
+  const activeSessions = getActiveSessions(doc);
   const activeSession = getActiveSession(doc);
   const plan =
     doc.sessions.find((s) => s.id === selected) ??
@@ -254,6 +260,28 @@ export default function Training({
       window.removeEventListener("cf-before-account-change", block);
     };
   }, [dirty, busy]);
+
+  useEffect(() => {
+    if (user || !snapshot) return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== null && !isGuestHandleKey(e.key, h)) return;
+      const activeKey = guestSourceKey;
+      const v2Key = "cf-work-v2:" + h.toLowerCase();
+      if (
+        e.key === null ||
+        e.key === activeKey ||
+        (activeKey !== v2Key && e.key === v2Key) ||
+        (activeKey === null && isGuestHandleKey(e.key, h))
+      ) {
+        setGuestExternalChanged(true);
+      }
+      setLegacyDivergence(
+        computeLegacyDivergence(h, snapshot.document, activeKey),
+      );
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [user, h, snapshot, guestSourceKey]);
 
   const endpoint = "workspace/" + h;
   const { data: evidence } = useData<EvidenceMap>(
@@ -281,18 +309,27 @@ export default function Training({
     return () => controller.abort();
   }, [user, endpoint, controller]);
 
-  async function write(document: Workspace, importGuest = false) {
-    if (!snapshot || busy) return;
+  async function write(
+    document: Workspace,
+    importGuest = false,
+    opts?: { updateLegacyBaseline?: string },
+  ): Promise<boolean> {
+    if (!snapshot || busy) return false;
     lock(true);
     fail("");
     try {
-      const serverWriter =
-        snapshot.writerVersion ?? identity.workspaceSchema?.writerVersion ?? 2;
-      const existingSchema = documentSchemaVersion(snapshot.document);
-      const outgoing =
-        !importGuest && user && serverWriter === 1 && existingSchema === 1
-          ? projectForStage1V1(document)
-          : document;
+      const currentSchema = documentSchemaVersion(snapshot.document);
+      const nextSchema = documentSchemaVersion(document);
+      if (!importGuest && serverWriter === 1 && currentSchema === 1 && nextSchema === 2) {
+        throw Error(
+          "Workspace V2 upgrades are disabled on this server. Incompatible V2 changes were not saved.",
+        );
+      }
+      if (!importGuest && currentSchema === 2 && nextSchema === 1) {
+        throw Error(
+          "This workspace uses format V2 and cannot be downgraded to V1.",
+        );
+      }
 
       if (user) {
         set(
@@ -301,7 +338,7 @@ export default function Training({
             endpoint,
             "PUT",
             {
-              document: outgoing,
+              document,
               version: snapshot.version,
               importGuest,
             },
@@ -309,40 +346,52 @@ export default function Training({
           ),
         );
       } else {
-        const checked = workspace.safeParse(outgoing);
-        if (!checked.success) {
-          throw Error(
-            "Cannot save this workspace. Check the limits of 150 sessions, 500 saved problems and 4,000 characters per note.",
-          );
-        }
-        if (
-          JSON.stringify(workspace.parse(guestData(storage))) !==
-          JSON.stringify(snapshot.document)
-        ) {
-          throw Error(
-            "Guest workspace changed in another tab. Reload before saving.",
-          );
-        }
-        const next = checked.data;
-        localStorage.setItem(storage, JSON.stringify(next));
+        const saved = await writeGuestWorkspace({
+          handle: h,
+          expectedDoc: snapshot.document,
+          expectedRaw: guestRaw,
+          expectedSourceKey: guestSourceKey,
+          nextDoc: document,
+          externalChanged: guestExternalChanged,
+          updateLegacyBaseline: opts?.updateLegacyBaseline,
+        });
+        setGuestSourceKey(saved.sourceKey);
+        setGuestRaw(saved.raw);
+        setLegacyDivergence(saved.legacyDivergence);
         set({
-          document: next,
+          document: saved.doc,
           version: snapshot.version + 1,
-          schemaVersion: documentSchemaVersion(next),
+          schemaVersion: documentSchemaVersion(saved.doc),
         });
       }
       if (importGuest) mark(true);
+      return true;
     } catch (e) {
       fail((e as Error).message);
+      return false;
     } finally {
       lock(false);
     }
   }
 
-  if (!guest && !user) {
-    return (
-      <ErrorState message="Unable to read guest data. Check site storage or back up the saved data before clearing it. No local data was changed." />
-    );
+  async function mutate(
+    build: () => Workspace,
+    opts?: { updateLegacyBaseline?: string },
+  ): Promise<boolean> {
+    if (!snapshot || busy) return false;
+    fail("");
+    let next: Workspace;
+    try {
+      next = build();
+    } catch (e) {
+      fail((e as Error).message);
+      return false;
+    }
+    return write(next, false, opts);
+  }
+
+  if (!user && initialGuest && !initialGuest.ok) {
+    return <ErrorState message={initialGuest.error} />;
   }
 
   if (!snapshot) {
@@ -432,6 +481,18 @@ export default function Training({
         </div>
       </div>
 
+      {v1Locked && (
+        <div
+          role="status"
+          className="rounded-lg border border-border bg-surface/70 px-4 py-2.5 text-xs text-fg"
+        >
+          <strong>V1 compatibility mode:</strong> Workspace V2 upgrades are
+          currently disabled on this server. Only lossless V1 edits are enabled;
+          V2 outcomes, wrap-up reflections, bookmarks, and 4-grade SM-2 reviews
+          are temporarily disabled so no learning data is lost.
+        </div>
+      )}
+
       {dirty && (
         <p role="status" className="text-xs text-warning">
           Unsaved journal edits · Save or discard them in Revision before
@@ -442,27 +503,289 @@ export default function Training({
         <ErrorState message={error} onRetry={() => location.reload()} />
       )}
 
-      {/* Optional Guest Data Import Banner */}
-      {user &&
-        guest &&
-        !imported &&
-        (Object.keys(guest.notes).length > 0 || guest.sessions.length > 0) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-xs text-fg">
-            <span>
-              Import local notes and sessions for{" "}
-              <span className="font-mono font-medium">{h}</span>? Existing cloud
-              entries win. The local copy stays on this device.
-            </span>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy}
-              onClick={() => void write(guest, true)}
-            >
-              Import guest data
-            </Button>
+      {/* Divergent Legacy Browser Storage Reconciliation Banner (RV-01) */}
+      {!user && legacyDivergence && (
+        <div
+          role="alert"
+          className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-xs text-fg"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-1">
+              <div className="font-semibold">
+                Legacy browser storage has divergent edits for{" "}
+                <span className="font-mono">{h}</span>
+              </div>
+              <p className="text-muted">
+                Your upgraded workspace is preserved under{" "}
+                <span className="font-mono">{guestSourceKey}</span>. An older
+                tab or legacy storage key ({legacyDivergence.sources.join(", ")})
+                contains{" "}
+                {Object.keys(legacyDivergence.legacyOnlyNotes).length} legacy-only
+                note(s), {legacyDivergence.legacyOnlySessions.length} legacy-only
+                session(s), {legacyDivergence.conflictingNotes.length} conflicting
+                note(s), and {legacyDivergence.conflictingSessions.length}{" "}
+                conflicting session(s). Conflicting histories are never merged
+                automatically.
+              </p>
+              {legacyDivergence.conflictingNotes.length > 0 && (
+                <p className="font-mono text-[11px] text-fg-secondary">
+                  Conflicting notes:{" "}
+                  {legacyDivergence.conflictingNotes
+                    .map((c) => c.id)
+                    .join(", ")}
+                </p>
+              )}
+              {legacyDivergence.malformedKeys.length > 0 && (
+                <p className="text-negative">
+                  Malformed legacy key(s):{" "}
+                  {legacyDivergence.malformedKeys.join(", ")} (preserved
+                  untouched).
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(Object.keys(legacyDivergence.legacyOnlyNotes).length > 0 ||
+                legacyDivergence.legacyOnlySessions.length > 0) && (
+                <Button
+                  size="xs"
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void mutate(
+                      () => mergeNonConflictingLegacy(doc, legacyDivergence),
+                      { updateLegacyBaseline: legacyDivergence.fingerprint },
+                    )
+                  }
+                >
+                  Import non-conflicting legacy items
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="default"
+                disabled={busy}
+                onClick={() => {
+                  dismissLegacyDivergence(h, legacyDivergence.fingerprint);
+                  setLegacyDivergence(null);
+                }}
+              >
+                Keep current workspace
+              </Button>
+            </div>
           </div>
-        )}
+        </div>
+      )}
+
+      {/* Optional Multi-Key Guest Data Import Banner (RV-01, RV-05, RV-07) */}
+      {user && importPreview && !imported && importPreview.hasAnyData && (() => {
+        const legacyNoteCount = Object.keys(importPreview.legacyOnlyNotes).length;
+        const legacySessionCount = importPreview.legacyOnlySessions.length;
+        const hasLegacyOnly = legacyNoteCount > 0 || legacySessionCount > 0;
+        const blockedByStage1V2 =
+          serverWriter === 1 &&
+          existingSchema === 1 &&
+          importPreview.primarySchema === 2;
+
+        async function startGuestImport() {
+          if (!importPreview || !snapshot) return;
+          fail("");
+          let payload: Workspace;
+          try {
+            payload = buildGuestImportDocument(
+              importPreview,
+              includeLegacyOnly,
+            );
+          } catch (e) {
+            fail((e as Error).message);
+            return;
+          }
+          if (
+            serverWriter === 1 &&
+            existingSchema === 1 &&
+            documentSchemaVersion(payload) === 2
+          ) {
+            fail(
+              "Local guest workspace uses format V2 and cannot be imported into a V1 cloud workspace while V2 upgrades are disabled. Your local copy was preserved.",
+            );
+            return;
+          }
+          const cloudIds = new Set(doc.sessions.map((s) => s.id));
+          const cloudActiveList = getActiveSessions(doc);
+          const guestAddedActive = payload.sessions.filter(
+            (s) => !cloudIds.has(s.id) && s.state === "Active",
+          );
+          if (
+            guestAddedActive.length > 0 &&
+            cloudActiveList.length + guestAddedActive.length > 1 &&
+            cloudActiveList.length > 0
+          ) {
+            setImportConflict({
+              guestPayload: payload,
+              cloudActive: cloudActiveList[0],
+              guestActive: guestAddedActive[0],
+            });
+            return;
+          }
+          await write(payload, true);
+        }
+
+        return (
+          <div className="space-y-2 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-xs text-fg">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <span>
+                  Import local notes and sessions for{" "}
+                  <span className="font-mono font-medium">{h}</span>? Existing
+                  cloud entries win. Original browser copies stay on this device.
+                </span>
+                {hasLegacyOnly && (
+                  <label className="flex items-center gap-2 text-[11px] text-fg-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeLegacyOnly}
+                      onChange={(e) => setIncludeLegacyOnly(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--accent-solid)]"
+                    />
+                    <span>
+                      Include {legacyNoteCount} legacy-only note(s)
+                      {legacySessionCount > 0
+                        ? ` and ${legacySessionCount} legacy-only session(s)`
+                        : ""}{" "}
+                      from {importPreview.legacySources.join(", ")} (may include
+                      items removed from newer local storage)
+                    </span>
+                  </label>
+                )}
+                {importPreview.malformedKeys.length > 0 && (
+                  <p className="text-[11px] text-warning">
+                    Skipped malformed local key(s):{" "}
+                    {importPreview.malformedKeys.join(", ")}.
+                  </p>
+                )}
+                {blockedByStage1V2 && (
+                  <p className="text-[11px] text-warning">
+                    This local workspace uses format V2 and cannot be imported
+                    into a V1 cloud workspace until V2 upgrades are enabled.
+                    Your local copy remains safe on this device.
+                  </p>
+                )}
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || blockedByStage1V2}
+                onClick={() => void startGuestImport()}
+              >
+                Import guest data
+              </Button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Explicit Active-Session Import Conflict Resolution Dialog (RV-05) */}
+      {user && importConflict && (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && setImportConflict(null)}
+        >
+          <DialogContent aria-label="Resolve active session conflict">
+            <DialogHeader>
+              <div className="flex items-center gap-2 text-xs font-medium text-warning">
+                <AlertTriangle className="h-4 w-4" />
+                <span>Conflicting active sessions</span>
+              </div>
+              <DialogTitle>Choose which active session to keep</DialogTitle>
+              <DialogDescription>
+                Both your cloud workspace ({importConflict.cloudActive.settings.mode})
+                and local guest workspace ({importConflict.guestActive.settings.mode})
+                have different active sessions. Only one session can be active
+                at a time. Both sessions and all recorded outcomes will be
+                preserved.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="mt-4 space-y-2 text-xs">
+              <Button
+                size="sm"
+                variant="primary"
+                className="w-full justify-start"
+                disabled={busy}
+                onClick={async () => {
+                  const conflict = importConflict;
+                  setImportConflict(null);
+                  const resolvedGuest = abandonActiveSessionPreservingSchema(
+                    conflict.guestPayload,
+                    conflict.guestActive.id,
+                    Date.now(),
+                  );
+                  await write(resolvedGuest, true);
+                }}
+              >
+                Keep cloud session active &amp; import guest session as Abandoned
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                className="w-full justify-start"
+                disabled={busy}
+                onClick={async () => {
+                  if (!snapshot || !user) return;
+                  const conflict = importConflict;
+                  setImportConflict(null);
+                  lock(true);
+                  fail("");
+                  try {
+                    const abandonedCloud = abandonActiveSessionPreservingSchema(
+                      snapshot.document,
+                      conflict.cloudActive.id,
+                      Date.now(),
+                    );
+                    const step1 = await privateRequest<Snapshot>(
+                      user,
+                      endpoint,
+                      "PUT",
+                      {
+                        document: abandonedCloud,
+                        version: snapshot.version,
+                        importGuest: false,
+                      },
+                      controller.signal,
+                    );
+                    set(step1);
+                    const step2 = await privateRequest<Snapshot>(
+                      user,
+                      endpoint,
+                      "PUT",
+                      {
+                        document: conflict.guestPayload,
+                        version: step1.version,
+                        importGuest: true,
+                      },
+                      controller.signal,
+                    );
+                    set(step2);
+                    mark(true);
+                  } catch (e) {
+                    fail((e as Error).message);
+                  } finally {
+                    lock(false);
+                  }
+                }}
+              >
+                Abandon cloud session (keep outcomes) &amp; keep guest session active
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="w-full"
+                onClick={() => setImportConflict(null)}
+              >
+                Cancel import
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
 
       <fieldset disabled={busy} className="min-w-0 border-0 p-0 m-0 space-y-4">
         {section === "today" ? (
@@ -587,51 +910,88 @@ export default function Training({
                       }
                       zone={zone}
                       now={now}
+                      v1Locked={v1Locked}
                       onSaveMeta={async (patch) => {
-                        const base = upgradeToV2(doc);
-                        const cur = base.notes[pid] as WorkspaceNote | undefined;
-                        if (!cur) return;
-                        const ts = Date.now();
-                        const mistakeChanged =
-                          patch.mistake !== undefined &&
-                          patch.mistake !== cur.mistake &&
-                          patch.mistake !== "Unclassified";
-                        const updated: WorkspaceNote = {
-                          ...cur,
-                          ...(patch.note !== undefined ? { note: patch.note } : {}),
-                          ...(patch.mistake !== undefined
-                            ? { mistake: patch.mistake }
-                            : {}),
-                          ...(patch.assisted !== undefined
-                            ? { assisted: patch.assisted }
-                            : {}),
-                          ...(mistakeChanged ? { mistakeAt: ts } : {}),
-                        };
-                        await write({
-                          ...base,
-                          notes: { ...base.notes, [pid]: updated },
+                        if (v1Locked) {
+                          await mutate(() =>
+                            updateV1NoteMeta(doc as WorkspaceV1, pid, patch),
+                          );
+                          return;
+                        }
+                        await mutate(() => {
+                          const base = upgradeToV2(doc);
+                          const cur = base.notes[pid] as
+                            | WorkspaceNote
+                            | undefined;
+                          if (!cur) return base;
+                          const ts = Date.now();
+                          const mistakeChanged =
+                            patch.mistake !== undefined &&
+                            patch.mistake !== cur.mistake &&
+                            patch.mistake !== "Unclassified";
+                          const updated: WorkspaceNote = {
+                            ...cur,
+                            ...(patch.note !== undefined
+                              ? { note: patch.note }
+                              : {}),
+                            ...(patch.mistake !== undefined
+                              ? { mistake: patch.mistake }
+                              : {}),
+                            ...(patch.assisted !== undefined
+                              ? { assisted: patch.assisted }
+                              : {}),
+                            ...(mistakeChanged ? { mistakeAt: ts } : {}),
+                          };
+                          return {
+                            ...base,
+                            notes: { ...base.notes, [pid]: updated },
+                          };
                         });
                       }}
-                      onReview={(grade, draftNote) =>
-                        write(
+                      onReview={async (grade, draftNote) => {
+                        await mutate(() =>
                           applyReview(doc, pid, grade, Date.now(), {
                             noteDraft: draftNote,
                           }),
-                        )
-                      }
-                      onPostpone={(days) =>
-                        write(postponeNote(doc, pid, days, Date.now()))
-                      }
-                      onRetire={() =>
-                        write(retireAsMastered(doc, pid, Date.now()))
-                      }
-                      onReactivate={() =>
-                        write(reactivateNote(doc, pid, Date.now()))
-                      }
-                      onRemove={() => {
+                        );
+                      }}
+                      onV1Review={async (ok, draftNote) => {
+                        await mutate(() =>
+                          applyV1Review(
+                            doc as WorkspaceV1,
+                            pid,
+                            ok,
+                            Date.now(),
+                            draftNote,
+                          ),
+                        );
+                      }}
+                      onPostpone={async (days) => {
+                        await mutate(() =>
+                          v1Locked
+                            ? postponeV1Note(
+                                doc as WorkspaceV1,
+                                pid,
+                                days,
+                                Date.now(),
+                              )
+                            : postponeNote(doc, pid, days, Date.now()),
+                        );
+                      }}
+                      onRetire={async () => {
+                        await mutate(() =>
+                          retireAsMastered(doc, pid, Date.now()),
+                        );
+                      }}
+                      onReactivate={async () => {
+                        await mutate(() =>
+                          reactivateNote(doc, pid, Date.now()),
+                        );
+                      }}
+                      onRemove={async () => {
                         const saved = { ...doc.notes };
                         delete saved[pid];
-                        return write({ ...doc, notes: saved });
+                        await write({ ...doc, notes: saved } as Workspace);
                       }}
                     />
                   );
@@ -641,6 +1001,38 @@ export default function Training({
           </>
         ) : (
           <>
+            {/* Historically Ambiguous Multiple-Active Sessions Banner (RV-05) */}
+            {activeSessions.length > 1 && (
+              <div
+                role="alert"
+                className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-xs text-fg"
+              >
+                <div className="font-semibold">
+                  Multiple active sessions detected ({activeSessions.length})
+                </div>
+                <p className="text-muted">
+                  Only one session should remain active. Open and finish or
+                  abandon the extra active sessions below without losing
+                  recorded outcomes.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {activeSessions.map((s) => (
+                    <Button
+                      key={s.id}
+                      size="xs"
+                      variant={plan?.id === s.id ? "primary" : "default"}
+                      onClick={() => select(s.id)}
+                    >
+                      {s.settings.mode} ·{" "}
+                      {new Date(s.created).toLocaleString(undefined, {
+                        timeZone: zone,
+                      })}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Saved / Active Training Session */}
             {plan && (
               <Card>
@@ -686,6 +1078,7 @@ export default function Training({
                   <SessionRunner
                     key={plan.id}
                     session={plan}
+                    v1Locked={v1Locked}
                     conflictingActive={
                       activeSession && activeSession.id !== plan.id
                         ? activeSession
@@ -693,11 +1086,30 @@ export default function Training({
                     }
                     evidence={ready ? evidence : undefined}
                     onSelectSession={(sid) => select(sid)}
-                    onStart={() =>
-                      write(startSession(doc, plan.id, Date.now()))
-                    }
-                    onRecordOutcome={(index, input) =>
-                      write(
+                    onStart={async () => {
+                      await mutate(() =>
+                        v1Locked
+                          ? startV1Session(
+                              doc as WorkspaceV1,
+                              plan.id,
+                              Date.now(),
+                            )
+                          : startSession(doc, plan.id, Date.now()),
+                      );
+                    }}
+                    onRecordV1={async (index, method, doneAt) => {
+                      await mutate(() =>
+                        recordV1Assignment(
+                          doc as WorkspaceV1,
+                          plan.id,
+                          index,
+                          method,
+                          doneAt ?? Date.now(),
+                        ),
+                      );
+                    }}
+                    onRecordOutcome={async (index, input) => {
+                      await mutate(() =>
                         recordAssignmentOutcome(
                           doc,
                           plan.id,
@@ -705,30 +1117,69 @@ export default function Training({
                           input,
                           Date.now(),
                         ),
-                      )
-                    }
-                    onPatchMeta={(index, patch) =>
-                      write(patchAssignmentMeta(doc, plan.id, index, patch))
-                    }
-                    onClearOutcome={(index) =>
-                      write(clearAssignmentOutcome(doc, plan.id, index))
-                    }
-                    onDismissAc={(index, acAt) =>
-                      write(dismissPublicAc(doc, plan.id, index, acAt))
-                    }
-                    onFinish={(choices) =>
-                      write(
-                        finishSessionWithWrapUp(
-                          doc,
-                          plan.id,
-                          choices,
-                          Date.now(),
-                        ),
-                      )
-                    }
-                    onAbandon={() =>
-                      write(abandonSession(doc, plan.id, Date.now()))
-                    }
+                      );
+                    }}
+                    onPatchMeta={async (index, patch) => {
+                      await mutate(() => {
+                        if (v1Locked) {
+                          if (!patch.feedback) {
+                            throw Error(
+                              "V2 outcome metadata requires Workspace V2 upgrades to be enabled.",
+                            );
+                          }
+                          return patchV1AssignmentFeedback(
+                            doc as WorkspaceV1,
+                            plan.id,
+                            index,
+                            patch.feedback,
+                          );
+                        }
+                        return patchAssignmentMeta(doc, plan.id, index, patch);
+                      });
+                    }}
+                    onClearOutcome={async (index) => {
+                      await mutate(() =>
+                        v1Locked
+                          ? clearV1Assignment(
+                              doc as WorkspaceV1,
+                              plan.id,
+                              index,
+                            )
+                          : clearAssignmentOutcome(doc, plan.id, index),
+                      );
+                    }}
+                    onDismissAc={async (index, acAt) => {
+                      await mutate(() =>
+                        dismissPublicAc(doc, plan.id, index, acAt),
+                      );
+                    }}
+                    onFinish={async (choices) => {
+                      await mutate(() =>
+                        v1Locked
+                          ? finishV1Session(
+                              doc as WorkspaceV1,
+                              plan.id,
+                              Date.now(),
+                            )
+                          : finishSessionWithWrapUp(
+                              doc,
+                              plan.id,
+                              choices,
+                              Date.now(),
+                            ),
+                      );
+                    }}
+                    onAbandon={async () => {
+                      await mutate(() =>
+                        v1Locked
+                          ? abandonV1Session(
+                              doc as WorkspaceV1,
+                              plan.id,
+                              Date.now(),
+                            )
+                          : abandonSession(doc, plan.id, Date.now()),
+                      );
+                    }}
                   />
                 </CardContent>
 
@@ -767,7 +1218,7 @@ export default function Training({
                             sessions: doc.sessions.filter(
                               (s) => s.id !== plan.id,
                             ),
-                          });
+                          } as Workspace);
                         }}
                       >
                         Confirm delete
@@ -784,7 +1235,8 @@ export default function Training({
                 key={location.search}
                 h={h}
                 doc={doc}
-                save={write}
+                v1Locked={v1Locked}
+                mutate={mutate}
                 select={select}
               />
             ) : (
@@ -803,12 +1255,14 @@ export default function Training({
 function Generator({
   h,
   doc,
-  save,
+  v1Locked,
+  mutate,
   select,
 }: {
   h: string;
   doc: Workspace;
-  save: (d: Workspace) => Promise<void>;
+  v1Locked: boolean;
+  mutate: (build: () => Workspace) => Promise<boolean>;
   select: (id: string) => void;
 }) {
   const drill = drillOptions(location.search);
@@ -877,22 +1331,33 @@ function Generator({
     void generate(next);
   }
 
-  function plan() {
+  async function plan() {
     if (!result) return;
-    const base = upgradeToV2(doc);
-    const s: WorkspaceSession = {
+    const s = {
       id: crypto.randomUUID(),
       created: Date.now(),
-      state: "Planned",
+      state: "Planned" as const,
       items: result.items.map((i) => ({
         p: i.p as WorkspaceNote["p"],
         role: i.role,
       })),
       settings: options,
     };
-    select(s.id);
-    void save({ ...base, settings: options, sessions: [s, ...base.sessions] });
-    show(undefined);
+    const ok = await mutate(() => {
+      if (v1Locked) {
+        return workspaceV1.parse({
+          ...(doc as WorkspaceV1),
+          settings: options,
+          sessions: [s, ...(doc as WorkspaceV1).sessions],
+        });
+      }
+      const base = upgradeToV2(doc);
+      return { ...base, settings: options, sessions: [s, ...base.sessions] };
+    });
+    if (ok) {
+      select(s.id);
+      show(undefined);
+    }
   }
 
   const diag = result?.diagnostics;
@@ -1232,9 +1697,16 @@ function Generator({
                         <Button
                           size="sm"
                           variant={isSaved ? "secondary" : "default"}
-                          disabled={isSaved}
+                          disabled={isSaved || v1Locked}
+                          title={
+                            v1Locked && !isSaved
+                              ? "Bookmarks require Workspace V2 upgrades to be enabled"
+                              : undefined
+                          }
                           onClick={() =>
-                            void save(addBookmark(doc, p as Problem, Date.now()))
+                            void mutate(() =>
+                              addBookmark(doc, p as Problem, Date.now()),
+                            )
                           }
                         >
                           {isSaved ? (

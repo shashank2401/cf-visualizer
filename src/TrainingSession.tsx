@@ -62,9 +62,11 @@ export function SessionRunner({
   session: s,
   conflictingActive,
   evidence,
+  v1Locked = false,
   onSelectSession,
   onStart,
   onRecordOutcome,
+  onRecordV1,
   onPatchMeta,
   onClearOutcome,
   onDismissAc,
@@ -74,9 +76,15 @@ export function SessionRunner({
   session: WorkspaceSession;
   conflictingActive?: WorkspaceSession;
   evidence?: EvidenceMap;
+  v1Locked?: boolean;
   onSelectSession: (id: string) => void;
   onStart: () => Promise<void>;
   onRecordOutcome: (index: number, input: OutcomeInput) => Promise<void>;
+  onRecordV1?: (
+    index: number,
+    method: "Manual" | "Editorial" | "Public AC",
+    doneAt?: number,
+  ) => Promise<void>;
   onPatchMeta: (
     index: number,
     patch: Partial<
@@ -174,7 +182,7 @@ export function SessionRunner({
           const acCandidate = detectPublicAcCandidate(s, item, evidence);
           const badge = outcomeBadge(item);
           const cls = classifyAssignment(item);
-          const isEditing = editingIndex === i;
+          const isEditing = !v1Locked && editingIndex === i;
 
           return (
             <div key={pid} className="space-y-2.5 bg-card px-3.5 py-3">
@@ -218,6 +226,12 @@ export function SessionRunner({
                             size="xs"
                             variant="ghost"
                             aria-label={`Edit outcome ${i + 1}`}
+                            disabled={v1Locked}
+                            title={
+                              v1Locked
+                                ? "V2 outcome details require Workspace V2 upgrades to be enabled"
+                                : undefined
+                            }
                             onClick={() =>
                               setEditingIndex(isEditing ? null : i)
                             }
@@ -241,64 +255,116 @@ export function SessionRunner({
                       )}
                     </>
                   ) : !closed && s.started ? (
-                    <>
-                      <Button
-                        size="xs"
-                        variant="default"
-                        onClick={() =>
-                          void onRecordOutcome(i, {
-                            outcome: "solved_independent",
-                          })
-                        }
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
-                        Mark solved
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="default"
-                        onClick={() =>
-                          void onRecordOutcome(i, { outcome: "solved_hint" })
-                        }
-                      >
-                        <Lightbulb className="h-3.5 w-3.5 text-warning" />
-                        Hint
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="default"
-                        onClick={() =>
-                          void onRecordOutcome(i, {
-                            outcome: "solved_editorial",
-                          })
-                        }
-                      >
-                        <BookOpen className="h-3.5 w-3.5 text-warning" />
-                        Used editorial
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="default"
-                        onClick={() =>
-                          void onRecordOutcome(i, {
-                            outcome: "attempted_stuck",
-                          })
-                        }
-                      >
-                        <HelpCircle className="h-3.5 w-3.5 text-negative" />
-                        Stuck
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() =>
-                          void onRecordOutcome(i, { outcome: "skipped" })
-                        }
-                      >
-                        <SkipForward className="h-3.5 w-3.5" />
-                        Skip
-                      </Button>
-                    </>
+                    v1Locked ? (
+                      <>
+                        {onRecordV1 && (
+                          <Button
+                            size="xs"
+                            variant="default"
+                            onClick={() => void onRecordV1(i, "Manual")}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
+                            Mark completed (V1)
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled
+                          title="Hint outcome requires Workspace V2 upgrades to be enabled"
+                        >
+                          <Lightbulb className="h-3.5 w-3.5 text-warning" />
+                          Hint
+                        </Button>
+                        {onRecordV1 && (
+                          <Button
+                            size="xs"
+                            variant="default"
+                            onClick={() => void onRecordV1(i, "Editorial")}
+                          >
+                            <BookOpen className="h-3.5 w-3.5 text-warning" />
+                            Used editorial
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled
+                          title="Stuck outcome requires Workspace V2 upgrades to be enabled"
+                        >
+                          <HelpCircle className="h-3.5 w-3.5 text-negative" />
+                          Stuck
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled
+                          title="Skip outcome requires Workspace V2 upgrades to be enabled"
+                        >
+                          <SkipForward className="h-3.5 w-3.5" />
+                          Skip
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() =>
+                            void onRecordOutcome(i, {
+                              outcome: "solved_independent",
+                            })
+                          }
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
+                          Mark solved
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() =>
+                            void onRecordOutcome(i, { outcome: "solved_hint" })
+                          }
+                        >
+                          <Lightbulb className="h-3.5 w-3.5 text-warning" />
+                          Hint
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() =>
+                            void onRecordOutcome(i, {
+                              outcome: "solved_editorial",
+                            })
+                          }
+                        >
+                          <BookOpen className="h-3.5 w-3.5 text-warning" />
+                          Used editorial
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() =>
+                            void onRecordOutcome(i, {
+                              outcome: "attempted_stuck",
+                            })
+                          }
+                        >
+                          <HelpCircle className="h-3.5 w-3.5 text-negative" />
+                          Stuck
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() =>
+                            void onRecordOutcome(i, { outcome: "skipped" })
+                          }
+                        >
+                          <SkipForward className="h-3.5 w-3.5" />
+                          Skip
+                        </Button>
+                      </>
+                    )
                   ) : null}
 
                   {!closed && (
@@ -327,53 +393,82 @@ export function SessionRunner({
               {acCandidate && !closed && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-fg">
                   <span>
-                    Public AC detected — confirm how you solved this problem:
+                    {v1Locked
+                      ? "Public AC detected — confirm V1 Public AC (assistance classification requires V2):"
+                      : "Public AC detected — confirm how you solved this problem:"}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      size="xs"
-                      variant="primary"
-                      onClick={() =>
-                        void onRecordOutcome(i, {
-                          outcome: "solved_independent",
-                          publicAcAt: acCandidate,
-                        })
-                      }
-                    >
-                      Independent
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="default"
-                      onClick={() =>
-                        void onRecordOutcome(i, {
-                          outcome: "solved_hint",
-                          publicAcAt: acCandidate,
-                        })
-                      }
-                    >
-                      With hint
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="default"
-                      onClick={() =>
-                        void onRecordOutcome(i, {
-                          outcome: "solved_editorial",
-                          publicAcAt: acCandidate,
-                        })
-                      }
-                    >
-                      Editorial
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void onDismissAc(i, acCandidate)}
-                    >
-                      <X className="h-3 w-3" />
-                      Dismiss
-                    </Button>
+                    {v1Locked ? (
+                      <>
+                        {onRecordV1 && (
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            onClick={() =>
+                              void onRecordV1(i, "Public AC", acCandidate)
+                            }
+                          >
+                            Confirm Public AC (V1)
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled
+                          title="Dismissing Public AC prompts requires Workspace V2 upgrades to be enabled"
+                        >
+                          <X className="h-3 w-3" />
+                          Dismiss
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          onClick={() =>
+                            void onRecordOutcome(i, {
+                              outcome: "solved_independent",
+                              publicAcAt: acCandidate,
+                            })
+                          }
+                        >
+                          Independent
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() =>
+                            void onRecordOutcome(i, {
+                              outcome: "solved_hint",
+                              publicAcAt: acCandidate,
+                            })
+                          }
+                        >
+                          With hint
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() =>
+                            void onRecordOutcome(i, {
+                              outcome: "solved_editorial",
+                              publicAcAt: acCandidate,
+                            })
+                          }
+                        >
+                          Editorial
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => void onDismissAc(i, acCandidate)}
+                        >
+                          <X className="h-3 w-3" />
+                          Dismiss
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
@@ -479,6 +574,12 @@ export function SessionRunner({
               <Button
                 size="sm"
                 variant="primary"
+                disabled={v1Locked}
+                title={
+                  v1Locked
+                    ? "Wrap-up reflections and selective queuing require Workspace V2 upgrades to be enabled"
+                    : undefined
+                }
                 onClick={() => setWrapUpOpen(true)}
               >
                 <ClipboardCheck className="h-3.5 w-3.5" />
@@ -486,7 +587,7 @@ export function SessionRunner({
               </Button>
               <Button
                 size="sm"
-                variant="default"
+                variant={v1Locked ? "primary" : "default"}
                 onClick={() => void onFinish(undefined)}
               >
                 <Check className="h-3.5 w-3.5" />
@@ -501,7 +602,7 @@ export function SessionRunner({
       )}
 
       {/* Lightweight Session Wrap-Up Dialog */}
-      {wrapUpOpen && (
+      {wrapUpOpen && !v1Locked && (
         <WrapUpDialog
           items={items}
           onClose={() => setWrapUpOpen(false)}

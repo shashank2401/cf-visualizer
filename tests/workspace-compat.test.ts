@@ -316,12 +316,72 @@ describe("M5A dual-version workspace schema and normalization", () => {
     ).toThrow(MergeLimitError);
   });
 
-  it("parses WORKSPACE_V2_WRITES activation gate cleanly", () => {
-    expect(v2WritesEnabled({})).toBe(true);
-    expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: "1" })).toBe(true);
+  it("enforces fail-safe WORKSPACE_V2_WRITES parsing (RV-04)", () => {
+    expect(v2WritesEnabled({})).toBe(false);
     expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: "0" })).toBe(false);
-    expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: "false" })).toBe(false);
-    expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: "FALSE" })).toBe(false);
+    expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: " 0 " })).toBe(false);
+    expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: "1" })).toBe(true);
+    expect(v2WritesEnabled({ WORKSPACE_V2_WRITES: " 1 " })).toBe(true);
+    for (const invalid of ["", "   ", "false", "FALSE", "true", "off", "no", "yes", "2"]) {
+      expect(() =>
+        v2WritesEnabled({ WORKSPACE_V2_WRITES: invalid }),
+      ).toThrow(/Invalid WORKSPACE_V2_WRITES/);
+    }
+  });
+
+  it("rejects distinct active sessions on mixed V1/V2 mergeGuest while allowing same-ID cloud wins (RV-05)", () => {
+    const activeCloudId = "00000000-0000-4000-8000-000000000101";
+    const activeGuestId = "00000000-0000-4000-8000-000000000202";
+    const cloudV1Active: WorkspaceV1 = {
+      notes: {},
+      sessions: [
+        {
+          ...sampleV1.sessions[0],
+          id: activeCloudId,
+          state: "Active",
+          ended: undefined,
+        },
+      ],
+    };
+    const guestV2DistinctActive: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {},
+      sessions: [
+        {
+          ...sampleV2.sessions[0],
+          id: activeGuestId,
+          state: "Active",
+          ended: undefined,
+          wrappedUpAt: undefined,
+        },
+      ],
+    };
+    // Distinct active session UUIDs must be rejected before committing
+    expect(() => mergeGuest(cloudV1Active, guestV2DistinctActive)).toThrow(
+      /different active sessions/,
+    );
+    expect(() => mergeGuest(guestV2DistinctActive, cloudV1Active)).toThrow(
+      /different active sessions/,
+    );
+
+    // Same active session UUID: cloud wins, only one active session survives
+    const guestSameId: WorkspaceV2 = {
+      schemaVersion: 2,
+      notes: {},
+      sessions: [
+        {
+          ...sampleV2.sessions[0],
+          id: activeCloudId,
+          state: "Active",
+          ended: undefined,
+          wrappedUpAt: undefined,
+        },
+      ],
+    };
+    const mergedSame = mergeGuest(cloudV1Active, guestSameId);
+    expect(mergedSame.sessions).toHaveLength(1);
+    expect(mergedSame.sessions[0].id).toBe(activeCloudId);
+    expect(mergedSame.sessions[0].settings.mode).toBe("Balanced");
   });
 
   it("upgradeToV2 wraps a V1 document into schemaVersion 2 without data loss", () => {
@@ -333,7 +393,7 @@ describe("M5A dual-version workspace schema and normalization", () => {
 });
 
 describe("M5A database compatibility, staged activation gate, and V1-writer fencing", () => {
-  it("enforces Stage 1 dual-reader gate, Stage 2 V1-writer fencing, concurrency, and export integrity", async () => {
+  it("enforces Stage 1 dual-reader gate, fail-safe unset default, Stage 2 fencing, RV-05 lifecycle, and export integrity", async () => {
     await sql`create schema if not exists cf_test`;
     await sql.file("server/002-private.sql");
     await sql.file("server/008-training-identity.sql");
@@ -388,7 +448,22 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       expect(pick.statusCode).toBe(200);
       const trainingVersion = pick.json().trainingVersion as number;
 
-      // Stage 1: dual-reader enabled, V2 writes disabled
+      // RV-04: Unset WORKSPACE_V2_WRITES defaults safely to Stage 1 (writerVersion: 1)
+      delete process.env.WORKSPACE_V2_WRITES;
+      const sessUnset = (
+        await api.inject({ url: "/api/auth/session", cookies: { cfi: cookie } })
+      ).json();
+      expect(sessUnset.workspaceSchema).toEqual({
+        readerVersion: 2,
+        writerVersion: 1,
+      });
+      const blockedUnsetV2 = await put(csrf, trainingVersion, {
+        version: 0,
+        document: sampleV2,
+      });
+      expect(blockedUnsetV2.statusCode).toBe(409);
+
+      // Stage 1: explicit WORKSPACE_V2_WRITES=0
       process.env.WORKSPACE_V2_WRITES = "0";
       const sessStage1 = (
         await api.inject({ url: "/api/auth/session", cookies: { cfi: cookie } })
@@ -417,7 +492,7 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       });
       expect(blockedV2.statusCode).toBe(409);
 
-      // Stage 2: enable V2 writes
+      // Stage 2: explicit WORKSPACE_V2_WRITES=1
       process.env.WORKSPACE_V2_WRITES = "1";
       const sessStage2 = (
         await api.inject({ url: "/api/auth/session", cookies: { cfi: cookie } })
@@ -460,6 +535,22 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       });
       expect(staleSelection.statusCode).toBe(409);
 
+      // RV-05: Attempting to reopen a Completed session via PUT returns 409
+      const reopenCompleted = await put(csrf, trainingVersion, {
+        version: 2,
+        document: {
+          ...sampleV2,
+          sessions: [
+            {
+              ...sampleV2.sessions[0],
+              state: "Active",
+              ended: undefined,
+            },
+          ],
+        },
+      });
+      expect(reopenCompleted.statusCode).toBe(409);
+
       // Mixed-version guest import (V1 guest into V2 cloud) preserves V2 schema and cloud-wins
       const imported = await put(csrf, trainingVersion, {
         version: 2,
@@ -472,6 +563,56 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       expect(imported.json().document.notes["1900/C"].kind).toBe("revision");
       expect(imported.json().document.notes["1901/A"]).toBeDefined();
 
+      // RV-05: Direct PUT with 2 active sessions is rejected (409)
+      const activeA = {
+        ...sampleV2.sessions[0],
+        id: randomUUID(),
+        state: "Active" as const,
+        ended: undefined,
+        wrappedUpAt: undefined,
+      };
+      const activeB = {
+        ...sampleV2.sessions[0],
+        id: randomUUID(),
+        state: "Active" as const,
+        ended: undefined,
+        wrappedUpAt: undefined,
+      };
+      const twoActivePut = await put(csrf, trainingVersion, {
+        version: 3,
+        document: {
+          ...imported.json().document,
+          sessions: [activeA, activeB, ...imported.json().document.sessions],
+        },
+      });
+      expect(twoActivePut.statusCode).toBe(409);
+
+      // Save one active session cleanly, then reject guest import with a distinct active session
+      const oneActivePut = await put(csrf, trainingVersion, {
+        version: 3,
+        document: {
+          ...imported.json().document,
+          sessions: [activeA, ...imported.json().document.sessions],
+        },
+      });
+      expect(oneActivePut.statusCode).toBe(200);
+      const conflictImport = await put(csrf, trainingVersion, {
+        version: 4,
+        document: {
+          notes: {},
+          sessions: [
+            {
+              ...sampleV1.sessions[0],
+              id: activeB.id,
+              state: "Active",
+              ended: undefined,
+            },
+          ],
+        },
+        importGuest: true,
+      });
+      expect(conflictImport.statusCode).toBe(409);
+
       // GET workspace returns V2 document with accurate schemaVersion and writerVersion
       const loaded = await api.inject({
         url: "/api/private/workspace/tourist",
@@ -480,7 +621,7 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       });
       expect(loaded.statusCode).toBe(200);
       expect(loaded.json()).toMatchObject({
-        version: 3,
+        version: 4,
         schemaVersion: 2,
         writerVersion: 2,
       });
@@ -499,7 +640,7 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       );
 
       // Even if Stage 1 gate is toggled back off after a V2 workspace exists,
-      // reading that V2 workspace still works cleanly (dual reader!).
+      // reading and updating that existing V2 workspace still works cleanly (dual reader!).
       process.env.WORKSPACE_V2_WRITES = "0";
       const readUnderGateOff = await api.inject({
         url: "/api/private/workspace/tourist",
@@ -509,6 +650,139 @@ describe("M5A database compatibility, staged activation gate, and V1-writer fenc
       expect(readUnderGateOff.statusCode).toBe(200);
       expect(readUnderGateOff.json().schemaVersion).toBe(2);
       expect(readUnderGateOff.json().writerVersion).toBe(1);
+
+      // Existing V2 workspace can still receive V2 updates while upgrades are off
+      const existingV2Update = await put(csrf, trainingVersion, {
+        version: 4,
+        document: {
+          ...readUnderGateOff.json().document,
+          sessions: readUnderGateOff
+            .json()
+            .document.sessions.map((s: { id: string; state: string }) =>
+              s.id === activeA.id
+                ? { ...s, state: "Abandoned", ended: Date.now() }
+                : s,
+            ),
+        },
+      });
+      expect(existingV2Update.statusCode).toBe(200);
+      expect(existingV2Update.json().schemaVersion).toBe(2);
+      expect(existingV2Update.json().writerVersion).toBe(1);
+    } finally {
+      if (prevGate === undefined) delete process.env.WORKSPACE_V2_WRITES;
+      else process.env.WORKSPACE_V2_WRITES = prevGate;
+      await api.close();
+    }
+  });
+
+  it("keeps historically ambiguous 2-active-session documents readable and allows corrective closes (RV-05)", async () => {
+    await sql`create schema if not exists cf_test`;
+    await sql.file("server/002-private.sql");
+    await sql.file("server/008-training-identity.sql");
+
+    const { config, authorize } = await testProvider();
+    const api = await app(false, config);
+    const prevGate = process.env.WORKSPACE_V2_WRITES;
+    process.env.WORKSPACE_V2_WRITES = "1";
+
+    try {
+      const auth = await api.inject("/api/auth/google");
+      const callback = authorize(String(auth.headers.location), randomUUID());
+      const flow = auth.cookies.find((c) => c.name === "flow")!.value;
+      const loginRes = await api.inject({ url: callback, cookies: { flow } });
+      const cookie = loginRes.cookies.find((c) => c.name === "cfi")!.value;
+      const sess = (
+        await api.inject({ url: "/api/auth/session", cookies: { cfi: cookie } })
+      ).json();
+      const csrf = sess.user.csrf as string;
+      const pick = await api.inject({
+        url: "/api/private/training-handle",
+        method: "PUT",
+        payload: { handle: "ambiguous", version: 0 },
+        cookies: { cfi: cookie },
+        headers: { origin: "http://localhost:3001", "x-csrf": csrf },
+      });
+      const trainingVersion = pick.json().trainingVersion as number;
+
+      // Seed a historically ambiguous document with 2 Active sessions directly in PostgreSQL
+      const [acct] =
+        await sql`select id from accounts where training_handle='ambiguous' order by created desc limit 1`;
+      const sA = {
+        ...sampleV2.sessions[0],
+        id: randomUUID(),
+        state: "Active" as const,
+        ended: undefined,
+        wrappedUpAt: undefined,
+      };
+      const sB = {
+        ...sampleV2.sessions[0],
+        id: randomUUID(),
+        state: "Active" as const,
+        ended: undefined,
+        wrappedUpAt: undefined,
+      };
+      const ambiguousDoc: WorkspaceV2 = {
+        schemaVersion: 2,
+        notes: {},
+        sessions: [sA, sB],
+      };
+      await sql`insert into workspaces(account,handle,version,document) values(${acct.id},'ambiguous',1,${sql.json(ambiguousDoc)})`;
+
+      // Historically ambiguous document stays readable
+      const got = await api.inject({
+        url: "/api/private/workspace/ambiguous",
+        cookies: { cfi: cookie },
+        headers: { "x-training-version": String(trainingVersion) },
+      });
+      expect(got.statusCode).toBe(200);
+      expect(
+        got.json().document.sessions.filter((s: { state: string }) => s.state === "Active"),
+      ).toHaveLength(2);
+
+      // Adding a 3rd active session is rejected with 409
+      const sC = { ...sA, id: randomUUID() };
+      const addThird = await api.inject({
+        url: "/api/private/workspace/ambiguous",
+        method: "PUT",
+        payload: {
+          version: 1,
+          document: { ...ambiguousDoc, sessions: [sA, sB, sC] },
+        },
+        cookies: { cfi: cookie },
+        headers: {
+          origin: "http://localhost:3001",
+          "x-csrf": csrf,
+          "x-training-version": String(trainingVersion),
+        },
+      });
+      expect(addThird.statusCode).toBe(409);
+
+      // Corrective operation closing one active session succeeds (200)
+      const fixOne = await api.inject({
+        url: "/api/private/workspace/ambiguous",
+        method: "PUT",
+        payload: {
+          version: 1,
+          document: {
+            ...ambiguousDoc,
+            sessions: [
+              sA,
+              { ...sB, state: "Abandoned", ended: Date.now() },
+            ],
+          },
+        },
+        cookies: { cfi: cookie },
+        headers: {
+          origin: "http://localhost:3001",
+          "x-csrf": csrf,
+          "x-training-version": String(trainingVersion),
+        },
+      });
+      expect(fixOne.statusCode).toBe(200);
+      expect(fixOne.json().version).toBe(2);
+      expect(
+        fixOne.json().document.sessions.filter((s: { state: string }) => s.state === "Active"),
+      ).toHaveLength(1);
     } finally {
       if (prevGate === undefined) delete process.env.WORKSPACE_V2_WRITES;
       else process.env.WORKSPACE_V2_WRITES = prevGate;

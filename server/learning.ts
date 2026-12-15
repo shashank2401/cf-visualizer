@@ -1,11 +1,15 @@
 import {
   MAX_NOTES,
+  MAX_REVIEWS,
   MergeLimitError,
+  SessionLifecycleError,
+  WorkspaceLimitError,
   classifyAssignment,
   documentSchemaVersion,
   isAssignmentCompleted,
   normalizeNote,
   upgradeToV2,
+  workspaceV1,
   type ItemOutcome,
   type NoteKind,
   type ReviewGrade,
@@ -14,6 +18,7 @@ import {
   type WorkspaceNote,
   type WorkspaceReview,
   type WorkspaceSession,
+  type WorkspaceV1,
   type WorkspaceV2,
 } from "./workspace.ts";
 import type { Problem } from "./cf.ts";
@@ -26,7 +31,6 @@ export const MIN_EASE = 1.3;
 export const MAX_EASE = 2.8;
 export const FOCUS_BATCH_LIMIT = 5;
 export const MIN_MISTAKE_EVIDENCE = 3;
-const MAX_REVIEWS = 500;
 
 export type EvidenceMap = Record<string, [number, number]>;
 
@@ -140,21 +144,89 @@ function isClassifiedMistake(m: string | undefined): m is string {
 // Session lifecycle
 // ---------------------------------------------------------------------------
 
+export function getActiveSessions(doc: Workspace): WorkspaceSession[] {
+  return doc.sessions.filter((s) => s.state === "Active");
+}
+
 export function getActiveSession(
   doc: Workspace,
 ): WorkspaceSession | undefined {
-  return doc.sessions.find((s) => s.state === "Active");
+  return getActiveSessions(doc)[0];
 }
 
 export function canStartSession(
   doc: Workspace,
   sessionId: string,
-): { allowed: boolean; conflictingSession?: WorkspaceSession } {
-  const active = getActiveSession(doc);
-  if (active && active.id !== sessionId) {
+): { allowed: boolean; conflictingSession?: WorkspaceSession; reason?: string } {
+  const target = doc.sessions.find((s) => s.id === sessionId);
+  if (!target) {
+    return { allowed: false, reason: "Session not found." };
+  }
+  if (target.state !== "Planned") {
+    return {
+      allowed: false,
+      reason: `Cannot start a session in ${target.state} state.`,
+    };
+  }
+  const active = getActiveSessions(doc).find((s) => s.id !== sessionId);
+  if (active) {
     return { allowed: false, conflictingSession: active };
   }
   return { allowed: true };
+}
+
+function assertStartable(doc: Workspace, sessionId: string): void {
+  const target = doc.sessions.find((s) => s.id === sessionId);
+  if (!target) {
+    throw new SessionLifecycleError("Session not found.");
+  }
+  if (target.state === "Completed" || target.state === "Abandoned") {
+    throw new SessionLifecycleError(
+      `Cannot restart a ${target.state.toLowerCase()} session.`,
+    );
+  }
+  if (target.state === "Active") {
+    throw new SessionLifecycleError("Session is already active.");
+  }
+  const active = getActiveSessions(doc);
+  if (active.length > 0) {
+    throw new SessionConflictError(
+      "Finish or abandon your active session before starting another.",
+    );
+  }
+}
+
+function assertAbandonable(doc: Workspace, sessionId: string): void {
+  const target = doc.sessions.find((s) => s.id === sessionId);
+  if (!target) {
+    throw new SessionLifecycleError("Session not found.");
+  }
+  if (target.state === "Completed" || target.state === "Abandoned") {
+    throw new SessionLifecycleError(
+      `Cannot abandon a ${target.state.toLowerCase()} session.`,
+    );
+  }
+}
+
+function assertMutableSession(
+  doc: Workspace,
+  sessionId: string,
+  requireActive: boolean,
+): void {
+  const target = doc.sessions.find((s) => s.id === sessionId);
+  if (!target) {
+    throw new SessionLifecycleError("Session not found.");
+  }
+  if (target.state === "Completed" || target.state === "Abandoned") {
+    throw new SessionLifecycleError(
+      `Cannot edit a ${target.state.toLowerCase()} session.`,
+    );
+  }
+  if (requireActive && target.state !== "Active") {
+    throw new SessionLifecycleError(
+      "Start this session before recording or clearing outcomes.",
+    );
+  }
 }
 
 export function startSession(
@@ -162,12 +234,7 @@ export function startSession(
   sessionId: string,
   nowMs: number,
 ): WorkspaceV2 {
-  const guard = canStartSession(doc, sessionId);
-  if (!guard.allowed) {
-    throw new SessionConflictError(
-      "Finish or abandon your active session before starting another.",
-    );
-  }
+  assertStartable(doc, sessionId);
   const base = asV2(doc);
   return {
     ...base,
@@ -192,6 +259,7 @@ export function abandonSession(
   sessionId: string,
   nowMs: number,
 ): WorkspaceV2 {
+  assertAbandonable(doc, sessionId);
   const base = asV2(doc);
   return {
     ...base,
@@ -208,6 +276,22 @@ export function abandonSession(
 }
 
 /**
+ * Abandons an active or planned session without upgrading a V1 document to V2.
+ * Used when resolving active-session conflicts explicitly while preserving outcomes.
+ */
+export function abandonActiveSessionPreservingSchema(
+  doc: Workspace,
+  sessionId: string,
+  nowMs: number,
+): Workspace {
+  assertAbandonable(doc, sessionId);
+  if (documentSchemaVersion(doc) === 2) {
+    return abandonSession(doc, sessionId, nowMs);
+  }
+  return abandonV1Session(doc as WorkspaceV1, sessionId, nowMs);
+}
+
+/**
  * Records or edits an assignment's outcome in place.
  * Reuses a stable `eventId` per assignment so editing an outcome replaces its
  * previous learning contribution instead of duplicating signals.
@@ -219,6 +303,7 @@ export function recordAssignmentOutcome(
   input: OutcomeInput,
   nowMs: number,
 ): WorkspaceV2 {
+  assertMutableSession(doc, sessionId, true);
   const base = asV2(doc);
   const solved =
     input.outcome === "solved_independent" ||
@@ -296,6 +381,7 @@ export function patchAssignmentMeta(
     >
   >,
 ): WorkspaceV2 {
+  assertMutableSession(doc, sessionId, false);
   const base = asV2(doc);
   return {
     ...base,
@@ -337,6 +423,7 @@ export function clearAssignmentOutcome(
   sessionId: string,
   index: number,
 ): WorkspaceV2 {
+  assertMutableSession(doc, sessionId, true);
   const base = asV2(doc);
   return {
     ...base,
@@ -412,6 +499,7 @@ export function dismissPublicAc(
   index: number,
   acTimestamp: number,
 ): WorkspaceV2 {
+  assertMutableSession(doc, sessionId, true);
   const base = asV2(doc);
   return {
     ...base,
@@ -500,9 +588,20 @@ export function finishSessionWithWrapUp(
   choices: WrapUpChoice[] | undefined,
   nowMs: number,
 ): WorkspaceV2 {
+  const rawTarget = doc.sessions.find((s) => s.id === sessionId);
+  if (!rawTarget) {
+    throw new SessionLifecycleError("Session not found.");
+  }
+  if (rawTarget.state === "Completed" || rawTarget.state === "Abandoned") {
+    throw new SessionLifecycleError(
+      `Cannot finalize a ${rawTarget.state.toLowerCase()} session again.`,
+    );
+  }
+  if (rawTarget.state !== "Active") {
+    throw new SessionLifecycleError("Start this session before finishing it.");
+  }
   const base = asV2(doc);
-  const target = base.sessions.find((s) => s.id === sessionId);
-  if (!target) return base;
+  const target = base.sessions.find((s) => s.id === sessionId)!;
 
   const choiceByIndex = new Map<number, WrapUpChoice>();
   for (const c of choices ?? []) choiceByIndex.set(c.index, c);
@@ -786,10 +885,18 @@ export function applyReview(
   nowMs: number,
   opts?: { noteDraft?: string; mistake?: string },
 ): WorkspaceV2 {
-  const base = asV2(doc);
-  const existing = base.notes[pid] as WorkspaceNote | undefined;
-  if (!existing) return base;
+  const rawExisting = doc.notes[pid] as WorkspaceNote | undefined;
+  if (!rawExisting) return asV2(doc);
+  const existingReviews = (rawExisting.reviews ?? []) as WorkspaceReview[];
+  if (existingReviews.length >= MAX_REVIEWS) {
+    throw new WorkspaceLimitError(
+      `Cannot record another review for ${pid}: this problem has reached the ${MAX_REVIEWS}-review history limit. Existing reviews and schedule were preserved.`,
+      "REVIEW_LIMIT_REACHED",
+    );
+  }
 
+  const base = asV2(doc);
+  const existing = base.notes[pid] as WorkspaceNote;
   const norm = normalizeNote(existing);
   const sched = computeNextSchedule(existing, grade, nowMs);
   const prevReviews = (existing.reviews ?? []) as WorkspaceReview[];
@@ -838,7 +945,7 @@ export function applyReview(
       : existing.mistakeAt !== undefined
         ? { mistakeAt: existing.mistakeAt }
         : {}),
-    reviews: [reviewEntry, ...prevReviews].slice(0, MAX_REVIEWS),
+    reviews: [reviewEntry, ...prevReviews],
   };
   delete nextNote.retiredAt;
 
@@ -849,6 +956,220 @@ export function applyReview(
       [pid]: nextNote,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Lossless V1 operations for Stage 1 compatibility mode (WORKSPACE_V2_WRITES=0)
+// ---------------------------------------------------------------------------
+
+const V1_REVIEW_INTERVAL_DAYS = [1, 3, 7, 14] as const;
+
+export function startV1Session(
+  doc: WorkspaceV1,
+  sessionId: string,
+  nowMs: number,
+): WorkspaceV1 {
+  assertStartable(doc, sessionId);
+  return workspaceV1.parse({
+    ...doc,
+    sessions: doc.sessions.map((s) =>
+      s.id === sessionId
+        ? { ...s, state: "Active" as const, started: s.started ?? nowMs }
+        : s,
+    ),
+  });
+}
+
+export function abandonV1Session(
+  doc: WorkspaceV1,
+  sessionId: string,
+  nowMs: number,
+): WorkspaceV1 {
+  assertAbandonable(doc, sessionId);
+  return workspaceV1.parse({
+    ...doc,
+    sessions: doc.sessions.map((s) =>
+      s.id === sessionId
+        ? { ...s, state: "Abandoned" as const, ended: s.ended ?? nowMs }
+        : s,
+    ),
+  });
+}
+
+export function finishV1Session(
+  doc: WorkspaceV1,
+  sessionId: string,
+  nowMs: number,
+): WorkspaceV1 {
+  const target = doc.sessions.find((s) => s.id === sessionId);
+  if (!target) throw new SessionLifecycleError("Session not found.");
+  if (target.state === "Completed" || target.state === "Abandoned") {
+    throw new SessionLifecycleError(
+      `Cannot finalize a ${target.state.toLowerCase()} session again.`,
+    );
+  }
+  if (target.state !== "Active") {
+    throw new SessionLifecycleError("Start this session before finishing it.");
+  }
+  return workspaceV1.parse({
+    ...doc,
+    sessions: doc.sessions.map((s) =>
+      s.id === sessionId
+        ? { ...s, state: "Completed" as const, ended: s.ended ?? nowMs }
+        : s,
+    ),
+  });
+}
+
+export function recordV1Assignment(
+  doc: WorkspaceV1,
+  sessionId: string,
+  index: number,
+  method: "Manual" | "Editorial" | "Public AC",
+  doneAt: number,
+): WorkspaceV1 {
+  assertMutableSession(doc, sessionId, true);
+  return workspaceV1.parse({
+    ...doc,
+    sessions: doc.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            items: s.items.map((item, i) =>
+              i === index
+                ? {
+                    p: item.p,
+                    role: item.role,
+                    done: doneAt,
+                    method,
+                    ...(item.feedback ? { feedback: item.feedback } : {}),
+                  }
+                : item,
+            ),
+          }
+        : s,
+    ),
+  });
+}
+
+export function patchV1AssignmentFeedback(
+  doc: WorkspaceV1,
+  sessionId: string,
+  index: number,
+  feedback: "Hard" | "Right" | "Easy",
+): WorkspaceV1 {
+  assertMutableSession(doc, sessionId, false);
+  return workspaceV1.parse({
+    ...doc,
+    sessions: doc.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            items: s.items.map((item, i) =>
+              i === index ? { ...item, feedback } : item,
+            ),
+          }
+        : s,
+    ),
+  });
+}
+
+export function clearV1Assignment(
+  doc: WorkspaceV1,
+  sessionId: string,
+  index: number,
+): WorkspaceV1 {
+  assertMutableSession(doc, sessionId, true);
+  return workspaceV1.parse({
+    ...doc,
+    sessions: doc.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            items: s.items.map((item, i) =>
+              i === index ? { p: item.p, role: item.role } : item,
+            ),
+          }
+        : s,
+    ),
+  });
+}
+
+export function updateV1NoteMeta(
+  doc: WorkspaceV1,
+  pid: string,
+  patch: { note?: string; mistake?: string; assisted?: boolean },
+): WorkspaceV1 {
+  const cur = doc.notes[pid];
+  if (!cur) return doc;
+  return workspaceV1.parse({
+    ...doc,
+    notes: {
+      ...doc.notes,
+      [pid]: {
+        ...cur,
+        ...(patch.note !== undefined ? { note: patch.note } : {}),
+        ...(patch.mistake !== undefined ? { mistake: patch.mistake } : {}),
+        ...(patch.assisted !== undefined ? { assisted: patch.assisted } : {}),
+      },
+    },
+  });
+}
+
+export function postponeV1Note(
+  doc: WorkspaceV1,
+  pid: string,
+  days: number,
+  nowMs: number,
+): WorkspaceV1 {
+  const cur = doc.notes[pid];
+  if (!cur) return doc;
+  const anchor = Math.max(cur.due, nowMs);
+  return workspaceV1.parse({
+    ...doc,
+    notes: {
+      ...doc.notes,
+      [pid]: {
+        ...cur,
+        due: anchor + Math.max(1, Math.round(days)) * DAY_MS,
+      },
+    },
+  });
+}
+
+export function applyV1Review(
+  doc: WorkspaceV1,
+  pid: string,
+  ok: boolean,
+  nowMs: number,
+  noteDraft?: string,
+): WorkspaceV1 {
+  const existing = doc.notes[pid];
+  if (!existing) return doc;
+  const prevReviews = existing.reviews ?? [];
+  if (prevReviews.length >= MAX_REVIEWS) {
+    throw new WorkspaceLimitError(
+      `Cannot record another review for ${pid}: this problem has reached the ${MAX_REVIEWS}-review history limit. Existing reviews and schedule were preserved.`,
+      "REVIEW_LIMIT_REACHED",
+    );
+  }
+  const nextStage = ok ? existing.stage + 1 : 0;
+  const nextDue = ok
+    ? nowMs + (V1_REVIEW_INTERVAL_DAYS[existing.stage] ?? 30) * DAY_MS
+    : 0;
+  return workspaceV1.parse({
+    ...doc,
+    notes: {
+      ...doc.notes,
+      [pid]: {
+        ...existing,
+        note: noteDraft !== undefined ? noteDraft.slice(0, 4000) : existing.note,
+        stage: nextStage,
+        due: nextDue,
+        reviews: [{ at: nowMs, ok }, ...prevReviews],
+      },
+    },
+  });
 }
 
 export function canGraduateMastered(note: WorkspaceNote): boolean {

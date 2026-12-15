@@ -17,5 +17,7 @@ services:
         value: "0.0.0.0"
       - key: TRUST_PROXY
         value: "false"
+      - key: WORKSPACE_V2_WRITES
+        value: "0"
       - key: DATABASE_URL
         sync: false

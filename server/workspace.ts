@@ -210,9 +210,36 @@ export type Options = z.infer<typeof settings>;
 
 export const MAX_NOTES = 500;
 export const MAX_SESSIONS = 150;
+export const MAX_REVIEWS = 500;
 
-export class MergeLimitError extends Error {
+export class WorkspaceLimitError extends Error {
   readonly statusCode = 422;
+  readonly code: string;
+  constructor(message: string, code = "WORKSPACE_LIMIT") {
+    super(message);
+    this.code = code;
+  }
+}
+
+export class MergeLimitError extends WorkspaceLimitError {
+  constructor(message: string) {
+    super(message, "MERGE_LIMIT");
+  }
+}
+
+export class ActiveSessionConflictError extends Error {
+  readonly statusCode = 409;
+  readonly code = "ACTIVE_SESSION_CONFLICT";
+  readonly conflictingSessionIds: string[];
+  constructor(message: string, conflictingSessionIds: string[] = []) {
+    super(message);
+    this.conflictingSessionIds = conflictingSessionIds;
+  }
+}
+
+export class SessionLifecycleError extends Error {
+  readonly statusCode = 409;
+  readonly code = "INVALID_SESSION_TRANSITION";
 }
 
 export function documentSchemaVersion(
@@ -222,17 +249,80 @@ export function documentSchemaVersion(
 }
 
 /**
+ * Strict fail-safe parser for WORKSPACE_V2_WRITES.
+ * Missing value disables V2 upgrades (Stage 1 safe default).
+ * Only explicit "0" (disabled) and "1" (enabled) are valid; any other configured
+ * value throws so typos cannot silently activate upgrades.
+ */
+export function parseV2WritesFlag(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  const trimmed = raw.trim();
+  if (trimmed === "0") return false;
+  if (trimmed === "1") return true;
+  throw Error(
+    `Invalid WORKSPACE_V2_WRITES value (${JSON.stringify(raw)}): expected "0" or "1", or leave unset to keep V2 upgrades disabled.`,
+  );
+}
+
+/**
  * Staged rollout activation gate for V2 workspace persistence.
- * Set WORKSPACE_V2_WRITES=0 during Stage 1 (dual-reader-only deploy) before
- * enabling V2 document writes in Stage 2.
+ * Defaults to disabled (Stage 1) when unset. Set WORKSPACE_V2_WRITES=1 only
+ * when explicitly activating Stage 2 V2 upgrades.
  */
 export function v2WritesEnabled(
   env: Record<string, string | undefined> = typeof process !== "undefined"
     ? process.env
     : {},
 ): boolean {
-  const raw = env.WORKSPACE_V2_WRITES?.trim().toLowerCase();
-  return raw !== "0" && raw !== "false";
+  return parseV2WritesFlag(env.WORKSPACE_V2_WRITES);
+}
+
+/**
+ * Enforces single-active-session and terminal-state integrity across writes.
+ * Historically ambiguous documents that already had >1 active sessions remain
+ * readable and allow corrective writes that do not introduce new active sessions.
+ */
+export function assertSessionLifecycle(
+  existing: Workspace | undefined,
+  next: Workspace,
+): void {
+  const existingSessions = existing?.sessions ?? [];
+  const existingById = new Map(existingSessions.map((s) => [s.id, s]));
+  const existingActiveIds = new Set(
+    existingSessions.filter((s) => s.state === "Active").map((s) => s.id),
+  );
+  const nextActiveIds = next.sessions
+    .filter((s) => s.state === "Active")
+    .map((s) => s.id);
+
+  if (nextActiveIds.length > 1) {
+    const introducesNewActive = nextActiveIds.some(
+      (id) => !existingActiveIds.has(id),
+    );
+    if (
+      existingActiveIds.size <= 1 ||
+      introducesNewActive ||
+      nextActiveIds.length > existingActiveIds.size
+    ) {
+      throw new ActiveSessionConflictError(
+        "Only one training session can be active at a time. Finish or abandon the current active session first.",
+        nextActiveIds,
+      );
+    }
+  }
+
+  for (const s of next.sessions) {
+    const prev = existingById.get(s.id);
+    if (!prev) continue;
+    if (
+      (prev.state === "Completed" || prev.state === "Abandoned") &&
+      s.state !== prev.state
+    ) {
+      throw new SessionLifecycleError(
+        `Cannot change a ${prev.state.toLowerCase()} session to ${s.state}.`,
+      );
+    }
+  }
 }
 
 export function upgradeToV2(doc: Workspace): WorkspaceV2 {
@@ -348,14 +438,23 @@ export function computeFeedback(doc: Workspace): number {
 
 export function mergeGuest(existing: Workspace, incoming: Workspace): Workspace {
   const ids = new Set(existing.sessions.map((s) => s.id));
+  const addedSessions = incoming.sessions.filter((s) => !ids.has(s.id));
+  const existingActive = existing.sessions.filter((s) => s.state === "Active");
+  const addedActive = addedSessions.filter((s) => s.state === "Active");
+  if (
+    addedActive.length > 0 &&
+    existingActive.length + addedActive.length > 1
+  ) {
+    throw new ActiveSessionConflictError(
+      "Cannot import guest data: both workspaces have different active sessions. Finish or abandon one active session first, or resolve the conflict explicitly so all recorded outcomes are preserved.",
+      [...existingActive, ...addedActive].map((s) => s.id),
+    );
+  }
   const notes: Record<string, WorkspaceNote> = {
     ...incoming.notes,
     ...existing.notes,
   };
-  const sessions: WorkspaceSession[] = [
-    ...existing.sessions,
-    ...incoming.sessions.filter((s) => !ids.has(s.id)),
-  ];
+  const sessions: WorkspaceSession[] = [...existing.sessions, ...addedSessions];
   const noteCount = Object.keys(notes).length;
   if (noteCount > MAX_NOTES)
     throw new MergeLimitError(

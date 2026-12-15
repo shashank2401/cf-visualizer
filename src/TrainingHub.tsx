@@ -20,6 +20,7 @@ import {
   trainingPath,
   type Section,
 } from "./trainingRoutes";
+import { listLocalGuestHandles } from "./guestStorage";
 import Training from "./Training";
 
 type WorkspaceSummary = {
@@ -29,14 +30,7 @@ type WorkspaceSummary = {
   active: number;
 };
 function localHandles() {
-  return [
-    ...new Set(
-      Object.keys(localStorage)
-        .filter((k) => /^cf-(work|plan):/.test(k))
-        .map((k) => k.split(":")[1])
-        .filter(isValidHandle),
-    ),
-  ].sort();
+  return listLocalGuestHandles();
 }
 
 function ChooseHandle({

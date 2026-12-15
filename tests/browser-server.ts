@@ -30,4 +30,11 @@ api.get("/fixture/:subject", async (req, reply) => {
     .header("set-cookie", "flow=" + flow + "; Path=/; HttpOnly; SameSite=Lax")
     .redirect(authorize(String(auth.headers.location), subject));
 });
+api.post("/fixture/v2-writes/:mode", async (req) => {
+  const mode = (req.params as { mode: string }).mode;
+  if (mode === "0" || mode === "1") process.env.WORKSPACE_V2_WRITES = mode;
+  else if (mode === "unset") delete process.env.WORKSPACE_V2_WRITES;
+  else throw Error("Unsupported fixture mode");
+  return { ok: true, mode };
+});
 await api.listen({ host: "127.0.0.1", port: 3187 });

@@ -14,6 +14,7 @@ import {
   type PartitionedQueueItem,
 } from "../server/learning";
 import {
+  MAX_REVIEWS,
   MISTAKE_CATEGORIES,
   normalizeNote,
   type ReviewGrade,
@@ -59,8 +60,10 @@ export function RevisionCard({
   edit,
   zone,
   now,
+  v1Locked = false,
   onSaveMeta,
   onReview,
+  onV1Review,
   onPostpone,
   onRetire,
   onReactivate,
@@ -71,8 +74,10 @@ export function RevisionCard({
   edit: (value: string) => void;
   zone: string;
   now: number;
+  v1Locked?: boolean;
   onSaveMeta: (patch: { note?: string; mistake?: string; assisted?: boolean }) => Promise<void>;
   onReview: (grade: ReviewGrade, draftNote: string) => Promise<void>;
+  onV1Review?: (ok: boolean, draftNote: string) => Promise<void>;
   onPostpone: (days: number) => Promise<void>;
   onRetire: () => Promise<void>;
   onReactivate: () => Promise<void>;
@@ -87,6 +92,7 @@ export function RevisionCard({
   const isBookmark = norm.kind === "bookmark";
   const eligibleMastered = canGraduateMastered(n);
   const reviews = (n.reviews ?? []) as WorkspaceReview[];
+  const reviewLimitReached = reviews.length >= MAX_REVIEWS;
 
   const gradeButtons: Array<{
     grade: ReviewGrade;
@@ -203,6 +209,13 @@ export function RevisionCard({
           className="w-full rounded-md border border-border bg-card-elevated px-3 py-2 text-xs leading-relaxed text-fg placeholder:text-subtle focus-visible:border-accent focus-visible:outline-none"
         />
 
+        {reviewLimitReached && (
+          <p role="status" className="text-[11px] text-warning">
+            Review history limit reached ({reviews.length}/{MAX_REVIEWS}).
+            Additional reviews are blocked to preserve existing history.
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
@@ -224,11 +237,58 @@ export function RevisionCard({
               <Button
                 size="xs"
                 variant="primary"
+                disabled={v1Locked}
+                title={
+                  v1Locked
+                    ? "Unavailable while V2 upgrades are disabled"
+                    : undefined
+                }
                 onClick={() => void onReactivate()}
               >
                 <RotateCcw className="h-3 w-3" />
                 Reactivate
               </Button>
+            ) : v1Locked ? (
+              <>
+                {onV1Review && (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      onClick={() => void onV1Review(true, draft)}
+                    >
+                      Mark reviewed (V1)
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      onClick={() => void onV1Review(false, draft)}
+                    >
+                      Again (V1)
+                    </Button>
+                  </>
+                )}
+                {gradeButtons.map((b) => (
+                  <Button
+                    key={b.grade}
+                    size="xs"
+                    variant="default"
+                    disabled
+                    title="4-grade SM-2 reviews require Workspace V2 upgrades to be enabled"
+                  >
+                    {b.label}
+                  </Button>
+                ))}
+                {!isBookmark && (
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() => void onPostpone(1)}
+                  >
+                    +24h
+                  </Button>
+                )}
+              </>
             ) : (
               <>
                 {gradeButtons.map((b) => (

@@ -13,7 +13,12 @@ export default defineConfig({
   },
   webServer: {
     command: "node tests/browser-server.ts",
-    env: { VITEST: "1", NODE_ENV: "test", APP_ORIGIN: "http://127.0.0.1:3187" },
+    env: {
+      VITEST: "1",
+      NODE_ENV: "test",
+      APP_ORIGIN: "http://127.0.0.1:3187",
+      WORKSPACE_V2_WRITES: "1",
+    },
     url: "http://127.0.0.1:3187/api/health",
     reuseExistingServer: false,
   },

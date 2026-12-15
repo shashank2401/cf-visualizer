@@ -9,10 +9,13 @@ import { sql, UserError } from "./db.ts";
 import { handle } from "./cf.ts";
 import { normalizeZone } from "../src/calendar.ts";
 import {
+  ActiveSessionConflictError,
+  SessionLifecycleError,
+  WorkspaceLimitError,
+  assertSessionLifecycle,
   documentSchemaVersion,
   workspace,
   mergeGuest,
-  MergeLimitError,
   v2WritesEnabled,
   type Workspace,
 } from "./workspace.ts";
@@ -482,8 +485,13 @@ export async function auth(
                 importGuest && existingDoc
                   ? mergeGuest(existingDoc, document)
                   : document;
+              assertSessionLifecycle(existingDoc, next);
             } catch (e) {
-              if (e instanceof MergeLimitError)
+              if (
+                e instanceof WorkspaceLimitError ||
+                e instanceof ActiveSessionConflictError ||
+                e instanceof SessionLifecycleError
+              )
                 throw new UserError(e.statusCode, e.message);
               throw e;
             }
