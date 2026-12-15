@@ -424,13 +424,20 @@ describe("M5B selective enqueue defaults, bookmarks, and adaptive SM-2 revision"
     expect(finished.notes["1900/A"]).toBeUndefined(); // comfortable independent not auto-queued
     expect(finished.notes["1900/E"]).toBeUndefined(); // skipped not auto-queued
 
-    // 1900/B preserved existing note text + reviews + linked sourceEventId
+    // 1900/B preserves its independent Edge case, separate from the new editorial event
     const b = finished.notes["1900/B"];
     expect(b.kind).toBe("revision");
     expect(b.note).toContain("Existing invariant note");
     expect(b.note).toContain("Needed prefix min optimization");
     expect(b.reviews).toHaveLength(1);
-    expect(b.sourceEventId).toBe(finished.sessions[0].items[1].eventId);
+    expect(b.sourceEventId).toBeUndefined();
+    expect(b.mistake).toBe("Edge case");
+    expect(finished.sessions[0].items[1].mistake).toBe("Incorrect algorithm");
+    expect(buildPracticeSignals(finished, wrapTime).feedbackProfile.mistakeCounts)
+      .toMatchObject({ "Edge case": 1, "Incorrect algorithm": 1 });
+    expect(finished.notes["1900/C"].sourceEventId).toBe(
+      finished.sessions[0].items[2].eventId,
+    );
     expect(b.due).toBe(wrapTime + 1 * DAY_MS);
 
     // 1900/C queued as retry reminder +2d, NOT everCompleted
@@ -1630,6 +1637,22 @@ describe("Checkpoint B regressions (RV-06, RV-08, RV-09, RV-10, RV-12, RV-16)", 
       { outcome: "solved_independent" },
       T0 + DAY_MS + 200,
     );
+    const requeued = finishSessionWithWrapUp(
+      doc3, sFollowUp,
+      [{ index: 0, enqueue: "revision", mistake: "Edge case" }],
+      T0 + DAY_MS + 300,
+    );
+    expect(requeued.notes["1900/A"].mistake).toBe("Math / formula");
+    expect(computeMistakeIntelligence(requeued, T0 + DAY_MS + 400).totalClassifiedAll).toBe(2);
+    expect(buildPracticeSignals(requeued, T0 + DAY_MS + 400).feedbackProfile.mistakeCounts)
+      .toEqual({ "Math / formula": 1, "Edge case": 1 });
+
+    const later = T0 + 35 * DAY_MS;
+    const corrected = updateNoteMeta(doc2, "1900/B", { mistake: "Math" }, later);
+    expect(computeMistakeIntelligence(corrected, later).totalClassifiedPrior).toBe(1);
+    expect(buildPracticeSignals(corrected, later).feedbackProfile.mistakeCounts).toEqual({});
+    expect(computeMistakeIntelligence({ ...corrected, sessions: [] }, later).totalClassifiedPrior).toBe(1);
+
     doc3 = finishSessionWithWrapUp(
       doc3,
       sFollowUp,

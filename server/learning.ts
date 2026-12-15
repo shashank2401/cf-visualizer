@@ -716,15 +716,18 @@ export function finishSessionWithWrapUp(
       }
     }
 
-    const itemHasMistake = isClassifiedMistake(item.mistake);
-    const mistake = itemHasMistake
+    // A new event already survives on the session. Copy its classification
+    // only into an unclassified note, preserving any earlier journal event.
+    const copyMistake =
+      isClassifiedMistake(item.mistake) && !isClassifiedMistake(existing?.mistake);
+    const mistake = copyMistake
       ? item.mistake!
       : (existing?.mistake ?? "Unclassified");
-    const mistakeAt = itemHasMistake ? eventTime : existing?.mistakeAt;
+    const mistakeAt = copyMistake ? eventTime : existing?.mistakeAt;
     // RV-10: Only associate sourceEventId when this session event actually
     // supplies the note's mistake contribution; never relink an existing
     // independent note to an unclassified session event.
-    const nextSourceEventId = itemHasMistake
+    const nextSourceEventId = copyMistake
       ? eventId
       : existing?.sourceEventId;
 
@@ -1302,6 +1305,7 @@ export function updateNoteMeta(
 
   let nextSessions = base.sessions;
   let nextSourceEventId = cur.sourceEventId;
+  let mistakeAt = nowMs;
 
   if (mistakeChanged && cur.sourceEventId) {
     let syncedOrigin = false;
@@ -1315,6 +1319,7 @@ export function updateNoteMeta(
           item.mistake.trim() === cur.mistake.trim()
         ) {
           syncedOrigin = true;
+          mistakeAt = item.recordedAt ?? item.done ?? s.ended ?? s.started ?? s.created;
           changedInSession = true;
           const nextItem: WorkspaceAssignment = { ...item };
           if (nextClassified) nextItem.mistake = nextMistake;
@@ -1335,7 +1340,7 @@ export function updateNoteMeta(
     ...(patch.note !== undefined ? { note: patch.note } : {}),
     ...(patch.mistake !== undefined ? { mistake: patch.mistake } : {}),
     ...(patch.assisted !== undefined ? { assisted: patch.assisted } : {}),
-    ...(mistakeChanged && nextClassified ? { mistakeAt: nowMs } : {}),
+    ...(mistakeChanged && nextClassified ? { mistakeAt } : {}),
     updatedAt: nowMs,
   };
   if (nextSourceEventId !== undefined) {

@@ -708,11 +708,14 @@ export function buildPracticeSignals(
         trimmedMistake &&
         trimmedMistake !== "Unclassified" &&
         trimmedMistake !== "Other" &&
-        nowMs - itemTime >= 0 &&
-        nowMs - itemTime <= thirtyDaysMs
+        itemTime > 0 && itemTime <= nowMs
       ) {
-        mistakeCounts[trimmedMistake] =
-          (mistakeCounts[trimmedMistake] ?? 0) + 1;
+        // Resolve linked copies before filtering by age. Correcting an old
+        // event today must not add a new contribution to the recent window.
+        if (nowMs - itemTime <= thirtyDaysMs) {
+          mistakeCounts[trimmedMistake] =
+            (mistakeCounts[trimmedMistake] ?? 0) + 1;
+        }
         if (item.eventId) {
           countedSessionMistakes.set(item.eventId, trimmedMistake);
         }
