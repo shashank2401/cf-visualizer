@@ -10,7 +10,7 @@
 
 ## Hosting
 
-Follow the [manual launch guide](LAUNCH_CHECKLIST.md). Keep one process and use a dedicated database
+Follow the [manual launch guide](operations/LAUNCH_CHECKLIST.md). Keep one process and use a dedicated database
 role. The startup migration needs schema privileges. Do not reuse a role across projects.
 Use production mode for both startup commands. The direct database connection requires a trusted
 certificate and hostname. Keep backups, access control, usage alerts and TLS checks outside the app.

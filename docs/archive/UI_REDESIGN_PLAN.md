@@ -1,5 +1,7 @@
 # CF Intelligence — Professional UI Redesign Plan
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 - **Prepared:** 2026-12-14 | **Updated:** 2026-12-14 (All Phases 1–5 complete on branch `ui-redesign`)
 - **Design direction:** High-density, calm, precision developer analytics inspired by **Linear**, **Vercel**, **GitHub**, and **Raycast** (crisp 1px hairlines, refined obsidian dark / neutral light surfaces, restrained emerald-teal accents, tabular numerals, keyboard-first navigation, zero gimmicky gradients or clutter).
 - **Implementation status:**

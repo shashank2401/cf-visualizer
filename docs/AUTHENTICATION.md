@@ -72,7 +72,7 @@ integration. Choose New OAuth App, enter name and homepage (the exact HTTPS APP_
 `APP_ORIGIN/api/auth/github/callback` as the callback with APP_ORIGIN substituted, leave device
 flow off and register. Generate a secret, set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET on the
 server and restart. Register a separate development app for
-`http://localhost:5173/api/auth/github/callback`. See [the launch steps](LAUNCH_CHECKLIST.md).
+`http://localhost:5173/api/auth/github/callback`. See [the launch steps](operations/LAUNCH_CHECKLIST.md).
 
 GET /api/auth/github stores a one-use flow with a provider-specific digest, random state and PKCE
 verifier. The callback consumes the flow before checking state, code and denial. server/github.ts

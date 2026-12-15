@@ -1,13 +1,14 @@
 # Production updates · CF Intelligence
 
 [Live service](https://cf-intelligence.onrender.com) · Render Free Singapore with direct Neon Free PostgreSQL.
-The operator deployed from `v2-development`. Use the existing service and keep the same hostname.
+The existing service tracks `main` with automatic deployments disabled. Documentation changes need no deployment.
 
-1. Confirm green CI for the approved main SHA. Follow the [backup procedure](SECURITY.md#backup-and-restore-exercise)
-   on a trusted machine. Restore only to an isolated empty database. Never paste secrets into chat.
-2. Render Dashboard → cf-intelligence → Settings → Build & Deploy. Keep Auto-Deploy off.
-   Edit Branch to `main` and save. Check Events for a deployment. If none started for the target
-   SHA, choose Manual Deploy → Deploy a specific commit and select it once.
+1. For an approved application release, confirm the exact commit on `main` passed CI.
+   Record the current live deployment for rollback. For schema or storage changes, review
+   [backup and recovery](../SECURITY.md#backup-and-restore-exercise) and the applicable upgrade notes first.
+2. In Render, keep Auto-Deploy off. Manually deploy the approved commit once. Preserve existing
+   environment variables and Workspace V2 activation. For a frontend-only regression, roll back to
+   the recorded compatible deployment without restoring database contents.
 3. Keep Free, one instance, health check `/api/live`, production settings below and
    `APP_ORIGIN=https://cf-intelligence.onrender.com`. Preserve the direct database URL and GitHub
    credentials. The callback stays `https://cf-intelligence.onrender.com/api/auth/github/callback`.
@@ -25,7 +26,7 @@ The operator deployed from `v2-development`. Use the existing service and keep t
 
 ## Reference for a fresh installation
 
-The repository includes the app, migrations, [Render settings](../render.yaml), health endpoints and tests.
+The repository includes the app, migrations, [Render settings](../../render.yaml), health endpoints and tests.
 **You control account creation, secrets, billing choices, deployment and release approval.** The service already exists. Skip provisioning for updates. Dashboard labels can change. Check the [cost and evidence table](DEPLOYMENT_PLAN.md)
 before proceeding. Stop if a checkout screen asks for payment, a card, credits, a trial or metered overages.
 
@@ -110,7 +111,7 @@ provider credentials separately. The manual procedure above is sufficient.
   Leave device flow disabled. Choose **Register application**, copy the Client ID and
   **Generate a new client secret**. Add `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in Render,
   save and restart. Use a dedicated app with no repository permissions.
-- [ ] Google is optional. Follow [Google setup](AUTHENTICATION.md) for a Web application client,
+- [ ] Google is optional. Follow [Google setup](../AUTHENTICATION.md) for a Web application client,
   test audience, branding and domain checks. Register
   `https://YOUR-SERVICE.onrender.com/api/auth/callback`. Set `GOOGLE_CLIENT_ID` and
   `GOOGLE_CLIENT_SECRET` only if allowed. If domain proof is unavailable, leave both unset.
@@ -122,14 +123,12 @@ provider credentials separately. The manual procedure above is sufficient.
 ## 6. Maintain and release
 
 - [ ] Before real private data or upgrades, install matching PostgreSQL client tools and perform the
-  [manual backup and restore drill](SECURITY.md#backup-and-restore-exercise) outside the repository.
+  [manual backup and restore drill](../SECURITY.md#backup-and-restore-exercise) outside the repository.
   Verify a fresh restore, invalidate restored sessions and protect backups. Repeat before schema changes.
 - [ ] Use **Logs** for startup and worker errors and Neon **Monitoring / Usage** for storage, compute
-  and transfer. See [troubleshooting](SECURITY.md#troubleshooting). Never paste credentials or callback URLs containing codes.
-- [ ] After successful live checks, request release approval. For updates, approve and push a reviewed
-  checkpoint, wait for green CI, take a backup, then **Manual Deploy → Deploy a specific commit**
-  (or **Deploy latest commit** after verifying its hash). Recheck step 4. Roll back only to a schema-compatible
-  commit. Keep one worker and do not merge into main without separate approval.
+  and transfer. See [troubleshooting](../SECURITY.md#troubleshooting). Never paste credentials or callback URLs containing codes.
+- [ ] For subsequent releases, follow [production updates](#production-updates--cf-intelligence).
+  Review the recovery sections below only when the corresponding incident or migration applies.
 
 ## Sync lock recovery after upgrading from 8243fc9
 
@@ -213,7 +212,7 @@ M5 in two explicitly gated stages and verify backups before enabling V2 writes:
   honor Stage 1 vs Stage 2 coherently.
 
 1. **Backup & restore verification:** Take a fresh PostgreSQL backup following
-   the [backup procedure](SECURITY.md#backup-and-restore-exercise) and verify a
+   the [backup procedure](../SECURITY.md#backup-and-restore-exercise) and verify a
    clean restore into a disposable database, confirming `accounts`,
    `workspaces` counts, and JSONB checksums before touching production.
 2. **Stage 1 — Dual-reader deploy (`WORKSPACE_V2_WRITES=0`, pinned in `render.yaml`):**

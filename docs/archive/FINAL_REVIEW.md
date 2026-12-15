@@ -1,5 +1,7 @@
 # CF Intelligence — Final Verification Review (Iteration 3)
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 - **Review date:** 2026-12-14
 - **Branch:** `v2-development` (synced with `origin/v2-development`; working tree clean at review start; no unfinished changes from the interrupted review session)
 - **Reviewed range:** `047f89451c04aa2bf4b795fa8b44924c59ed14da..e1bf803ce15e2f9b0a0c3ff88c20d70cbeeabf02` (9 commits across CI fix, audit, remediation Phases A–D, Retry-After refinement, and sequential Vitest execution)
@@ -153,5 +155,5 @@
 
 ## 4. Recommended Next Actions Before Launch
 
-1. **Execute [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md):** Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy` page, retire `vercel.json`), provision staging, verify `TRUST_PROXY` IP isolation, complete the real Google OAuth round-trip, and run the `pg_dump`/`pg_restore` drill.
+1. **Execute [DEPLOYMENT_PLAN.md](../operations/DEPLOYMENT_PLAN.md):** Prepare deployment artifacts (`Dockerfile`, `compose.prod.yaml`, `Caddyfile`, backup scripts, `/privacy` page, retire `vercel.json`), provision staging, verify `TRUST_PROXY` IP isolation, complete the real Google OAuth round-trip, and run the `pg_dump`/`pg_restore` drill.
 2. **Execute [UI_REDESIGN_PLAN.md](UI_REDESIGN_PLAN.md)** in clean phases (either right before public promotion or immediately after staging verification).

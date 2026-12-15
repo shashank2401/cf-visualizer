@@ -1,5 +1,7 @@
 # Training Intelligence V2 release acceptance
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 15 December 2026 · `training-v2` · Independent verification
 
 ## Release assessment
@@ -12,7 +14,7 @@ Fetched origin and verified a clean checkout at `a04609478b48c303851bb55f64a8395
 
 ## Verification matrix
 
-The classifications apply after the corrections. In the test column, A, B and C refer to the [A](../e2e/remediation-a.spec.ts), [B](../e2e/remediation-b.spec.ts) and [C](../e2e/remediation-c.spec.ts) Chromium files. Named unit and integration tests live in [tests](../tests).
+The classifications apply after the corrections. In the test column, A, B and C refer to the [A](../../e2e/remediation-a.spec.ts), [B](../../e2e/remediation-b.spec.ts) and [C](../../e2e/remediation-c.spec.ts) Chromium files. Named unit and integration tests live in [tests](../../tests).
 
 | Finding | Classification | Implemented behavior and regression evidence |
 |---|---|---|
@@ -48,7 +50,7 @@ Each application correction was committed and pushed separately. The supplied gr
 
 ### Legacy and current bundles
 
-From the repository root with installed dependencies, Chromium and the exact main object available, run `pnpm build` then `node tests/two-bundles.ts`. The [standalone check](../tests/two-bundles.ts) builds an archive of the pinned production commit and serves each page its own assets on one loopback origin using Playwright routing. Only public and capability responses are simulated. No production site or separate service is needed.
+From the repository root with installed dependencies, Chromium and the exact main object available, run `pnpm build` then `node tests/two-bundles.ts`. The [standalone check](../../tests/two-bundles.ts) builds an archive of the pinned production commit and serves each page its own assets on one loopback origin using Playwright routing. Only public and capability responses are simulated. No production site or separate service is needed.
 
 Both orders passed before and after the corrections. Candidate first recorded Good, stage 1, ease 2.15 and two days. Main saved a different journal value. Both bundles reloaded their own values, V2 bytes were identical and the conflict was visible. Main first caused a stale candidate refusal. Reload incorporated the main edit before grading. A also merges a disjoint legacy note. Conflicting records stay in their original keys for manual recovery. Stage 1 still shares the legacy V1 key with old tabs. No new bundle can impose locks or review limits on an already-running old local writer. Refresh those tabs and preserve local originals. Server backups do not cover guest storage.
 
@@ -78,7 +80,7 @@ Progress showed two assisted completions and one review. Mistake patterns showed
 
 ## Production gates and deployment sequence
 
-Follow the [launch checklist](LAUNCH_CHECKLIST.md) and [backup procedure](SECURITY.md#backup-and-restore-exercise). The earlier populated restore evidence covers mixed formats and identity selection. A fresh local custom-format dump of the isolated fixture schema restored into a new database with matching counts for three profiles, 14 problems, one account, one identity and two mixed-version workspaces. Ordered JSONB checksums matched. One restored session and one sign-in were cleared to zero, and migrations reapplied successfully. Hosted grants, backup custody and production recovery remain operator-owned.
+Follow the [launch checklist](../operations/LAUNCH_CHECKLIST.md) and [backup procedure](../SECURITY.md#backup-and-restore-exercise). The earlier populated restore evidence covers mixed formats and identity selection. A fresh local custom-format dump of the isolated fixture schema restored into a new database with matching counts for three profiles, 14 problems, one account, one identity and two mixed-version workspaces. Ordered JSONB checksums matched. One restored session and one sign-in were cleared to zero, and migrations reapplied successfully. Hosted grants, backup custody and production recovery remain operator-owned.
 
 1. Obtain separate merge and Stage 1 approvals. Verify green CI on the exact approved main SHA and choose a known-good compatible dual-reader fallback. Keep auto-deploy off. Confirm Render and Neon Free hard stops, billing disabled, storage, transfer, compute and backup headroom. Stop if ₹0 cannot be maintained.
 2. Stop new admissions, drain queued and syncing work, stop the prior worker and check the lock. Protect a fresh direct PostgreSQL backup outside Git. Prove an isolated restore, counts, ordered document checksums, selection data, grants, credential invalidation and account isolation. Account for changes since the backup. Refresh old tabs and preserve guest data separately.

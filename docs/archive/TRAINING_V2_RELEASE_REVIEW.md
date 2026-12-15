@@ -1,5 +1,7 @@
 # CF Intelligence · Training Intelligence V2 release review
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 15 December 2026 · Independent pre-production review · `training-v2`
 
 ## Executive assessment
@@ -12,7 +14,7 @@ The database ownership, selection and optimistic write checks held in the exerci
 
 Fetched origin and verified the clean starting tree, remote review tip [d2c7c2cd25867b86eec6994d3d8d492e32851824](https://github.com/shashank2401/cf-visualizer/commit/d2c7c2cd25867b86eec6994d3d8d492e32851824), and production reference and merge base `9ed926121425450d021a7b96da72b3048e8ee892`. Reviewed the 54-file integrated delta and its existing callers, persistence, worker and deployment boundaries. GitHub reported success for [run 49371732736](https://github.com/shashank2401/cf-visualizer/actions/runs/49371732736) at that SHA.
 
-Applied [reviewed decisions](TRAINING_V2_REVIEW.md) and later documented choices in [algorithms](ALGORITHMS.md), [architecture](ARCHITECTURE.md), [authentication](AUTHENTICATION.md), [progress](PROGRESS.md) and [handoff](HANDOFF.md) over the [proposal](TRAINING_V2_SPEC.md). Checked [security](SECURITY.md), [deployment assumptions](DEPLOYMENT_PLAN.md) and the [launch procedure](LAUNCH_CHECKLIST.md). Line numbers below refer to the review tip unless marked main. All review accounts, submission histories and fault responses were local fixtures. The one live data request used the shared client for the public problem catalog.
+Applied [reviewed decisions](TRAINING_V2_REVIEW.md) and later documented choices in [algorithms](../ALGORITHMS.md), [architecture](../ARCHITECTURE.md), [authentication](../AUTHENTICATION.md), [progress](../PROGRESS.md) and [handoff](../HANDOFF.md) over the [proposal](TRAINING_V2_SPEC.md). Checked [security](../SECURITY.md), [deployment assumptions](../operations/DEPLOYMENT_PLAN.md) and the [launch procedure](../operations/LAUNCH_CHECKLIST.md). Line numbers below refer to the review tip unless marked main. All review accounts, submission histories and fault responses were local fixtures. The one live data request used the shared client for the public problem catalog.
 
 ## Confirmed findings
 
@@ -42,7 +44,7 @@ Applied [reviewed decisions](TRAINING_V2_REVIEW.md) and later documented choices
 
 ### High · RV-04 · Missing or mistyped configuration activates upgrades
 
-`server/workspace.ts:224–236`, `server/auth.ts:139–145,490–496`, `src/Training.tsx:289–295`, `render.yaml:10–21`, `docs/LAUNCH_CHECKLIST.md:211–234`. Only trimmed 0 and false disable upgrades. Direct evaluation returned enabled for unset, empty, off, no and 1. The deployment template omits the flag and the client defaults unknown capability to 2. The checklist explicitly allows unset. A missed environment setting can cross the strict-reader rollback boundary on the first save.
+`server/workspace.ts:224–236`, `server/auth.ts:139–145,490–496`, `src/Training.tsx:289–295`, `render.yaml:10–21`, `docs/operations/LAUNCH_CHECKLIST.md:211–234`. Only trimmed 0 and false disable upgrades. Direct evaluation returned enabled for unset, empty, off, no and 1. The deployment template omits the flag and the client defaults unknown capability to 2. The checklist explicitly allows unset. A missed environment setting can cross the strict-reader rollback boundary on the first save.
 
 **Correction and regression.** Require explicit 1 for activation, default missing to disabled, reject invalid configured values at startup and treat missing capabilities conservatively. Pin 0 in deployment instructions and templates. Test the value matrix with actual session responses and first PUTs, including an older server without capability metadata.
 

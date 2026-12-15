@@ -53,7 +53,7 @@ Stop the dev server with Ctrl+C, then run `docker compose stop` to keep the data
 
 React, TypeScript, Tailwind CSS, Radix UI, TanStack Query and Recharts power the client. One Fastify process serves the production build and API. Its on-demand worker fetches public Codeforces data with rate limits and retries. PostgreSQL stores sync checkpoints, public snapshots and private account workspaces.
 
-[Architecture](docs/ARCHITECTURE.md) · [Authentication](docs/AUTHENTICATION.md) · [Security](docs/SECURITY.md) · [Trace a lookup](docs/LEARNING_GUIDE.md) · [Development and tests](AGENTS.md#run-and-verify)
+[Documentation](docs/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Authentication](docs/AUTHENTICATION.md) · [Security](docs/SECURITY.md) · [Trace a lookup](docs/LEARNING_GUIDE.md) · [Development and tests](AGENTS.md#run-and-verify)
 
 ## Privacy and limits
 

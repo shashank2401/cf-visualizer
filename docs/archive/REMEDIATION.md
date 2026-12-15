@@ -1,5 +1,7 @@
 # CF Intelligence — Iteration 3 Remediation Report
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 - **Remediation date:** 2026-12-14
 - **Branch:** `v2-development`
 - **Audit source:** [docs/INDEPENDENT_AUDIT.md](INDEPENDENT_AUDIT.md) (18 confirmed defects: `0 Critical`, `4 High`, `9 Medium`, `5 Low`)
@@ -45,4 +47,4 @@ All 4 code-level High blockers (`AUD-01` – `AUD-04`) are resolved and covered 
 1. **Remote GitHub Actions verification:** Push `v2-development` (after explicit approval) and verify `.github/workflows/ci.yml` (`ab6fe73`) passes end-to-end on GitHub runners.
 2. **Real Google OAuth round-trip:** Configure a dedicated staging/production Google Web OAuth client and verify real consent, callback, `__Host-` HTTPS cookies, two-account isolation, revocation, and deletion.
 3. **Production hosting & proxy verification:** Provision a single-replica Node 24 + managed PostgreSQL 16 host behind TLS, remove/replace incompatible `vercel.json`, configure `TRUST_PROXY` to match the exact reverse proxy, and verify real client IP isolation in staging.
-4. **Backup & restore drill:** Execute the `pg_dump`/`pg_restore` procedure in [docs/SECURITY.md](SECURITY.md) against an isolated target database and verify least-privilege DB roles.
+4. **Backup & restore drill:** Execute the `pg_dump`/`pg_restore` procedure in [docs/SECURITY.md](../SECURITY.md) against an isolated target database and verify least-privilege DB roles.

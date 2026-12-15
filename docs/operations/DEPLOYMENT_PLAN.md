@@ -5,7 +5,7 @@ Postgres project in nearby regions. Use the assigned HTTPS hostname. The databas
 web process. A single origin keeps the API, cookies, OAuth callbacks and Vite assets together.
 No separate worker service, paid domain, scheduled pings, paid authentication or expiring credits.
 
-[Launch checklist](LAUNCH_CHECKLIST.md) · [Blueprint](../render.yaml) · [Recovery](SECURITY.md)
+[Launch checklist](LAUNCH_CHECKLIST.md) · [Blueprint](../../render.yaml) · [Recovery](../SECURITY.md)
 
 ## Evidence and budget gates
 
@@ -38,7 +38,7 @@ stop. Accept suspension and wait for the free allocation to reset. Never enable 
 ## Capacity evidence
 
 Local Node 24.22.3, PostgreSQL 16, one process, production assets. Values are observations on the
-development machine, not Render benchmarks. Three current screenshots are linked from [README](../README.md).
+development machine, not Render benchmarks. Three current screenshots are linked from [README](../../README.md).
 
 - Live server RSS after Chromium visited the landing page, privacy, overview and skills was about
   131 MiB. A separate bounded Node process measured 67 MiB baseline, 87 MiB after loading 11,585
@@ -68,4 +68,4 @@ One process owns an in-memory wake signal. PostgreSQL preserves work. A sleeping
 make progress or guarantee a retry time. Startup, accepted sync requests and pending status reads
 resume work. Delay can include a database wake, queue backlog and Codeforces cooldown. No self-pings.
 Use `/api/live` for hosting and `/api/health` manually for database readiness. See
-[architecture](ARCHITECTURE.md) for scheduling and [security](SECURITY.md) for response procedures.
+[architecture](../ARCHITECTURE.md) for scheduling and [security](../SECURITY.md) for response procedures.

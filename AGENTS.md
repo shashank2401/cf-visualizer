@@ -9,18 +9,26 @@ Preserve working behavior and favor small, reviewable changes over architectural
 1. Read this file and [docs/HANDOFF.md](docs/HANDOFF.md) before implementation.
 2. Run `git status -sb`, `git branch --show-current` and `git log -1 --format='%H %s'`.
    Verify the requested checkpoint and upstream. Preserve unrelated edits and resolve discrepancies before writing.
-3. Work on `v2-development`. Never modify, merge into or push to `main`.
-   Never push, merge or deploy without explicit approval for that action and target.
+3. Use `main` as the integration branch. Fetch `origin/main` and start a focused branch from it
+   for new work. For an existing task, keep the requested branch and preserve unrelated edits.
+   Require explicit approval for each push, merge or deployment and its target. Prefer a
+   fast-forward when the reviewed branch contains the current main tip. Never force-push shared history.
+   Render auto-deploy stays off. A merge does not authorize a deployment.
 4. Inspect the relevant source, tests and configuration. Check documentation against current behavior.
    Keep hosting at ₹0. No paid plans, expiring credits, billing activation or artificial traffic.
-   See [launch gates](docs/LAUNCH_CHECKLIST.md) before any approved deployment.
+   See [launch gates](docs/operations/LAUNCH_CHECKLIST.md) before any approved deployment.
 
 ## Repository map and conventions
 
 - `src/main.tsx`, `Dashboard.tsx`, `Charts.tsx` and `src/views/` implement the React 19 interface.
   Use Tailwind v4 in `src/index.css`, shared Radix primitives, Recharts and Lucide.
   Vite builds the client. Keep strict TypeScript and use TanStack Query in `src/data.ts` for public data.
-- `src/Account.tsx` and `src/Training.tsx` separate guest storage and authenticated workspaces.
+- `src/components/AppShell.tsx` shares navigation between public Explore and private My Training.
+  `src/Account.tsx`, `src/TrainingHub.tsx`, `src/Training.tsx` and `src/guestStorage.ts` isolate accounts
+  and guest workspaces. Preserve V1/V2 compatibility, version checks, Web Locks and explicit public
+  acceptance confirmation. Keep production writer settings unchanged unless separately approved.
+- `server/assessment.ts`, `server/recommend.ts` and `server/learning.ts` implement topic estimates,
+  practice ranking and review scheduling. Keep measured outcomes distinct from estimates.
 - `server/start.ts` runs Fastify and one demand-driven worker in `server/worker.ts`. `server/api.ts` validates HTTP inputs with Zod.
   Keep same-origin APIs, bounded requests, parameterized SQL and generic error responses.
 - `server/cf.ts` owns Codeforces access. `server/sync.ts` owns jobs, checkpoints and publication.
@@ -52,6 +60,8 @@ Use `docker compose stop` to stop the database while retaining its volume.
 - Keep fixtures independent of live services. Test date boundaries, retries, isolation and failure paths
   when affected. Check responsive behavior for UI changes. Run `pnpm audit` for dependency changes.
 - For documentation-only work, verify links, commands against source and the scoped diff.
+  Keep [current guides](docs/README.md) separate from [historical material](docs/archive/README.md).
+  Use sample data for screenshots in `docs/screenshots/`. Historical plans are context, not instructions.
 
 ## Non-negotiable boundaries
 

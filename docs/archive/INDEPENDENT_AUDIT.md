@@ -1,5 +1,7 @@
 # CF Intelligence — Iteration 3 Independent Engineering Audit
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 - **Audit date:** 2026-12-14
 - **Target branch:** `v2-development`
 - **Audited application baseline:** `047f89451c04aa2bf4b795fa8b44924c59ed14da` (with isolated CI workflow fix in local commit `ab6fe73`)
@@ -35,7 +37,7 @@ However, independent testing uncovered **18 confirmed defects** (`0 Critical`, `
 
 - Existing suite verified fresh before the audit: `pnpm migrate` (idempotent repeat), `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test` (`18/18` passed), `pnpm e2e` (`5/5` passed), `pnpm audit` (`No known vulnerabilities found`), and live `shashank2401` sync (`2,209` submissions, `1,054` OKs, `1,012` unique solves, `11,585` catalog problems).
 - Three temporary TypeScript audit scripts (`audit_security_auth.ts`, `audit_sync_db.ts`, `audit_analytics_recommend_perf.ts`) were executed outside the repository in the conversation artifact scratch directory (`scratch/`). **No temporary test files were created or retained in the repository.**
-- **CI configuration fix:** Local commit `ab6fe73` moves `pnpm/action-setup@v5` before `actions/setup-node@v5` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so `setup-node@v5`'s default `package-manager-cache: true` finds `pnpm` on `PATH`. Validated locally with Prettier YAML parsing and `git diff --check`; **a live remote GitHub Actions run has not occurred yet** because changes have not been pushed.
+- **CI configuration fix:** Local commit `ab6fe73` moves `pnpm/action-setup@v5` before `actions/setup-node@v5` in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) so `setup-node@v5`'s default `package-manager-cache: true` finds `pnpm` on `PATH`. Validated locally with Prettier YAML parsing and `git diff --check`; **a live remote GitHub Actions run has not occurred yet** because changes have not been pushed.
 
 ---
 

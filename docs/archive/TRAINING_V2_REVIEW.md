@@ -1,25 +1,27 @@
 # Training Intelligence V2 review and implementation decisions
 
+> Historical record. See the [current guides](../README.md) for setup and operations.
+
 Reviewed against `9ed9261`. The [original proposal](TRAINING_V2_SPEC.md) from
 `5cba462` remains unchanged. The following decisions supersede its conflicting
 rules, examples and gates. Work on `training-v2`. Only checkpoint 1 ships here.
 
 ## Verified issues and limits of the evidence
 
-- [Analytics](../server/analytics.ts) filters Weak topics at −3, uses one aim and
+- [Analytics](../../server/analytics.ts) filters Weak topics at −3, uses one aim and
   admits only implementation for Speed. With no qualifying tag, the entire
   pool disappears. Fresh plus Retry is impossible. Existing 400-point band
   counts do not inform that gate. High conversion alone does **not** imply
   positive residuals. At B−400, V1 expects 0.823, so even a later OK scores
   about −0.023 and a first-try OK +0.177. The proposal overstates masking.
-- [Training](../src/Training.tsx) takes its workspace and acceptance handle
+- [Training](../../src/Training.tsx) takes its workspace and acceptance handle
   from the route. Opening training for another person can attach their public
   evidence to a private plan. Merely reading Overview does not write a row.
   Completion creates reviews even for trivial work. A zero due date also makes
-  bookmarks appear overdue. [Workspace validation](../server/workspace.ts)
+  bookmarks appear overdue. [Workspace validation](../../server/workspace.ts)
   rejects unknown document and assignment fields.
-- [Sync](../server/sync.ts) previously discarded staged refreshes on exhausted
-  inline retries. [The scheduler](../server/worker.ts) ignored wakes during a
+- [Sync](../../server/sync.ts) previously discarded staged refreshes on exhausted
+  inline retries. [The scheduler](../../server/worker.ts) ignored wakes during a
   timer. Reusing that behavior for local delays blocks unrelated arrivals.
   Saving the next offset before a terminal ratings fetch or while saving a
   bridge can skip work on recovery. These are source-level findings. There
@@ -60,7 +62,7 @@ deadlines may extend elapsed time.
   from lock contention, DB retries and stalls. Keep liveness SQL-free.
 - Gate on real PostgreSQL restart, timeout fencing, loss, fairness, bounded
   progress, publication, exhaustion, manual recovery, sanitized diagnostics,
-  idle and both dashboard paths. See [operations](LAUNCH_CHECKLIST.md) for
+  idle and both dashboard paths. See [operations](../operations/LAUNCH_CHECKLIST.md) for
   upgrade and rollback. M1 never writes V2 workspace data.
 
 ## 2 · Assessment contract and numerical checks
@@ -210,7 +212,7 @@ Defer workspace deletion and multi-handle aggregation.
 - The account selection has its own version so returning to the same handle
   cannot revive an old client's versioned write. Legacy headerless access
   remains account-scoped and respects an existing selection. See
-  [authentication](AUTHENTICATION.md) for compatibility limits.
+  [authentication](../AUTHENTICATION.md) for compatibility limits.
 - An explicit Skills action can carry a topic into the named personal workspace.
   It transfers no other profile's rating, gaps, feedback or contest history.
 - For M4, a public OK strictly after start prompts confirmation for that item
