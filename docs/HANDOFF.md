@@ -19,12 +19,15 @@ The release documentation follows that test checkpoint. Inspect the current sour
 | 4 | `78a7492` redesigned all views. Verified descendant of `d2081ee` with unchanged backend and successful [UI CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49267774582). Integrated by fast-forward. |
 | 5 | `b383512` demand scheduling, `d7bc73d` GitHub login, `27d440c` Render and privacy, `354ccf5` regression tests. |
 
-## Product Experience Redesign · Planning specification
+## Product experience redesign
 
-- **Authoritative spec:** [PRODUCT_EXPERIENCE_REDESIGN.md](PRODUCT_EXPERIENCE_REDESIGN.md) with conceptual design assets in `docs/design/` (`cf_intelligence_prototype.html`, `redesign_today_hub.jpg`, `redesign_skill_map.jpg`, `redesign_practice_review.jpg`) on branch `product-experience-redesign` (branched from `main` at `ad62187`; `main` and production untouched).
-- **Scope:** Frontend-only product experience redesign unifying Explore and My Training under one `AppShell`, introducing 3-layer progressive disclosure (Insight → Evidence → Model), grouped Skill Map, intent-first Practice builder, streamlined Active Session runner, single-card Focus Review, and an elevated, distinctive Light/Dark visual identity (prototype/mockups are conceptual references only; Astra has full creative freedom on visual craft). Zero backend or DB changes; 100% preservation of V1/V2 workspace compatibility and RV-01–RV-18 guards.
-- **Audit evidence & gap:** Full frontend/backend source audit and inspection of checked-in screenshots (`docs/release-*.webp`, `docs/iter-*.png`, `docs/mobile.png`); direct browser requests to `https://cf-intelligence.onrender.com` were blocked at the sandbox proxy (`ERR_TUNNEL_CONNECTION_FAILED`).
-- **Next steps (for Astra, when implementation is approved):** Execute Phases 0–5 in [PRODUCT_EXPERIENCE_REDESIGN.md](PRODUCT_EXPERIENCE_REDESIGN.md#12-prioritized-execution-plan-for-astra) sequentially, validating `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm e2e`, and Light/Dark desktop+mobile screenshots.
+Work on `product-experience-redesign` started at `b2989289`. The implementation through `af0a977` covers [phases 0–5](PRODUCT_EXPERIENCE_REDESIGN.md#12-prioritized-execution-plan-for-astra). The older checkout instructions above describe Training V2 history.
+
+- Explore and My Training share navigation and theme controls. Public browsing keeps its own handle. Model details are available from Skill Map and the data guide.
+- Today, the practice builder, active sessions, wrap-up, five-card review, mistake insights and progress use the existing workspace and scheduling functions. Save & Start writes once. Public acceptances still require individual confirmation.
+- Validation used disposable PostgreSQL and Chromium. All 108 Vitest tests and 29 Playwright workflows passed, including two new workflows for Save & Start and keyboard review. Lint, typecheck, production build, dependency audit and whitespace checks passed.
+- Light and dark checks covered 1440×900, 1024×768, 768×1024 and 390×844 with synthetic profiles. Keyboard checks covered the command palette, scrolling comparison data and reviewing a full set. Automated accessibility checks are not a formal conformance assessment.
+- No server, schema, dependencies, production data or rollout settings changed. No merge or deployment. Before a future release, review this branch and run the existing live-provider smoke checks in an authorized environment.
 
 ## Training V2 · Release acceptance
 

@@ -136,3 +136,7 @@ cases in RV-01, RV-02, RV-04, RV-05, RV-10 and RV-15 through `6b85891`.
 Browser harness checkpoint `4354ebf` retained real authentication coverage.
 Local lint, types, build, 108 Vitest tests, 27 Chromium workflows, two built
 bundles and isolated restore passed. No merge, activation or deployment.
+
+## Product experience redesign · 2026-12-16
+
+Completed the six frontend phases on `product-experience-redesign` from `b2989289` through `af0a977`. Unified navigation, reorganized public analysis around evidence and practice actions, and simplified the daily training and recall loop. Preserved the existing V1/V2 and public acceptance safeguards. See [handoff](HANDOFF.md#product-experience-redesign) for validation and release boundaries.
