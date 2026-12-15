@@ -7,7 +7,7 @@
 - **Preservation mandate:** Preserve 100% of existing API contracts (`server/api.ts`), authentication/CSRF/Origin security boundaries (`server/auth.ts`, `server/github.ts`), guest/cloud storage isolation & Web Locks (`src/guestStorage.ts`, `server/workspace.ts`), V1/V2 staged rollout compatibility (`WORKSPACE_V2_WRITES`), RV-01–RV-18 safety guards, analytical formulas (`server/analytics.ts`, `server/assessment.ts`, `server/recommend.ts`, `server/learning.ts`), and honest data/model disclosures.
 
 > ### Creative Freedom & Craftsmanship Mandate for Astra
-> - **Conceptual references, not pixel blueprints:** Treat the interactive prototype (`cf_intelligence_prototype.html`), generated mockups, ASCII wireframes, and starter design tokens in this document as **conceptual UX and information-architecture references**, not rigid pixel-perfect implementation requirements.
+> - **Conceptual references, not pixel blueprints:** Treat the interactive prototype ([`docs/design/cf_intelligence_prototype.html`](design/cf_intelligence_prototype.html)), generated mockups in `docs/design/`, ASCII wireframes, and starter design tokens in this document as **conceptual UX and information-architecture references**, not rigid pixel-perfect implementation requirements.
 > - **Significantly higher visual bar:** The final shipped application should achieve a **substantially higher level of visual polish, craftsmanship, and distinctive product identity** than the prototype. It must **not** feel like a generic SaaS/dashboard template or a collection of uniform stock cards.
 > - **Full creative latitude on craft:** Astra is explicitly empowered—and expected—to improve layouts, visual hierarchy, typography, spacing, color harmony, surface depth, charts/data visualizations, microcopy, and micro-interactions wherever a sharper, more cohesive, more memorable, and more intuitive experience can be achieved.
 > - **What stays firm vs. what stays fluid:**
@@ -485,9 +485,13 @@ Suggested upgrade to existing CSS custom properties (`[data-theme="light"]` & `[
 ## 9. Visual Mockups & Interactive Prototype Reference
 
 ### Accompanying Design Artifacts (Conceptual References Only)
-Alongside this specification, three visual design mockups and a clickable multi-screen interactive HTML prototype were produced during the design phase to validate information architecture and interaction flow:
-- **Interactive Prototype:** `cf_intelligence_prototype.html` (conceptual UX reference demonstrating the unified `AppShell`, `Today`, `Overview`, grouped `Skill Map` with expandable bands + `How estimates work`, `Practice` active runner + quick-start builder, `Focus Review` card grading, `Filters` popover, `⌘K` palette, and `Data & model info` modal).
-- **Visual Mockups:** `redesign_today_hub` (Dark Obsidian Today hub), `redesign_skill_map` (Light Editorial grouped Skill Map), and `redesign_practice_review` (Dark Obsidian Active Practice Session). *(Ignore incidental generative-image artifacts such as a "PRO" badge—CF Intelligence is strictly free / ₹0).*
+Alongside this specification, three visual design mockups and a clickable multi-screen interactive HTML prototype are checked into `docs/design/` to validate information architecture and interaction flow:
+- **Interactive Prototype:** [`docs/design/cf_intelligence_prototype.html`](design/cf_intelligence_prototype.html) — standalone clickable conceptual UX reference demonstrating the unified `AppShell`, `Today`, `Overview`, grouped `Skill Map` with expandable bands + `How estimates work`, `Practice` active runner + quick-start builder, `Focus Review` card grading, `Filters` popover, `⌘K` palette, and `Data & model info` modal.
+- **Visual Mockups:**
+  - [`docs/design/redesign_today_hub.jpg`](design/redesign_today_hub.jpg) — Dark Obsidian **My Training · Today** hub reference.
+  - [`docs/design/redesign_skill_map.jpg`](design/redesign_skill_map.jpg) — Light Editorial **Explore · Skill Map** grouped readiness reference.
+  - [`docs/design/redesign_practice_review.jpg`](design/redesign_practice_review.jpg) — Dark Obsidian **Active Practice Session** reference.
+  - *(Ignore incidental generative-image artifacts such as a "PRO" badge—CF Intelligence is strictly free / ₹0).*
 - **Implementation expectation:** Do **not** copy the prototype or mockups pixel-for-pixel. Use them to align on hierarchy and user flow, then push the real React/Tailwind/Recharts implementation substantially further in visual refinement, typographic craft, chart elegance, color nuance, and distinctive product identity.
 
 ### Embedded Structural Wireframes (Directional Layout Reference)

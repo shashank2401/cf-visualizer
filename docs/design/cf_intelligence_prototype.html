@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CF Intelligence — Redesigned Product Experience Prototype</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #0b0d12;
+      --sidebar: #11141c;
+      --card: #151923;
+      --card-border: rgba(255, 255, 255, 0.08);
+      --border: rgba(255, 255, 255, 0.09);
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --primary: #2dd4bf;
+      --primary-foreground: #042f2e;
+      --secondary: #1b202d;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --error: #fb7185;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --background: #f8f9fa;
+        --sidebar: #f1f3f5;
+        --card: #ffffff;
+        --card-border: #e2e8f0;
+        --border: #e2e8f0;
+        --foreground: #0f172a;
+        --muted-foreground: #64748b;
+        --primary: #0f766e;
+        --primary-foreground: #ffffff;
+        --secondary: #f1f5f9;
+        --success: #059669;
+        --warning: #d97706;
+        --error: #e11d48;
+      }
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .fade-in { animation: fadeIn 140ms ease-out; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+    @media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } }
+    .nav-active {
+      background: color-mix(in srgb, var(--primary) 13%, transparent);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .soft-primary {
+      background: color-mix(in srgb, var(--primary) 10%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+    }
+    .soft-error {
+      background: color-mix(in srgb, var(--error) 10%, transparent);
+      border-color: color-mix(in srgb, var(--error) 28%, transparent);
+    }
+    .soft-warning {
+      background: color-mix(in srgb, var(--warning) 12%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+    }
+    .soft-success {
+      background: color-mix(in srgb, var(--success) 11%, transparent);
+      border-color: color-mix(in srgb, var(--success) 28%, transparent);
+    }
+    .hero-wash {
+      background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 11%, var(--card)) 0%, var(--card) 65%);
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div id="app" class="flex min-h-screen w-full">
+    <!-- Desktop Unified Left Rail -->
+    <aside class="hidden lg:flex lg:w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)]">
+      <div class="flex h-14 items-center justify-between border-b border-[var(--border)] px-4">
+        <button onclick="setView('today')" class="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-[var(--foreground)] cursor-pointer">
+          <span class="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-mono text-xs font-bold">CF</span>
+          <span>CF Intelligence</span>
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <!-- MY TRAINING GROUP -->
+        <div class="space-y-1">
+          <div class="flex items-center justify-between px-2.5 pb-1">
+            <span class="text-xs font-semibold tracking-wide text-[var(--muted-foreground)] uppercase">My Training</span>
+            <span class="rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-xs font-mono text-[var(--muted-foreground)]">shashank2401</span>
+          </div>
+          <button data-nav="today" onclick="setView('today')" class="nav-btn flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer">
+            <span>Today</span>
+            <span class="h-2 w-2 rounded-full bg-[var(--primary)]"></span>
+          </button>
+          <button data-nav="practice" onclick="setView('practice')" class="nav-btn flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer">
+            <span>Practice</span>
+            <span class="rounded px-1.5 py-0.5 text-xs font-mono soft-primary text-[var(--primary)] border">Live</span>
+          </button>
+          <button data-nav="revision" onclick="setView('revision')" class="nav-btn flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer">
+            <span>Revision &amp; Journal</span>
+            <span id="sidebar-due-badge" class="rounded-full soft-warning border px-2 py-0.5 text-xs font-mono text-[var(--warning)]">3</span>
+          </button>
+        </div>
+
+        <div class="border-t border-[var(--border)]"></div>
+
+        <!-- EXPLORE PUBLIC GROUP -->
+        <div class="space-y-1">
+          <div class="px-2.5 pb-1 text-xs font-semibold tracking-wide text-[var(--muted-foreground)] uppercase">Explore Public</div>
+          <div class="mb-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="truncate text-sm font-semibold text-[var(--foreground)]">shashank2401</div>
+                <div class="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+                  <span class="h-2 w-2 rounded-full bg-blue-500"></span>
+                  <span>Expert</span>
+                  <span class="font-mono font-semibold text-[var(--foreground)] tabular-nums">1651</span>
+                </div>
+              </div>
+              <button onclick="openCmd()" class="rounded border border-[var(--border)] px-1.5 py-0.5 text-xs font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">Switch</button>
+            </div>
+          </div>
+          <button data-nav="overview" onclick="setView('overview')" class="nav-btn flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer">
+            <span>Overview</span>
+          </button>
+          <button data-nav="skills" onclick="setView('skills')" class="nav-btn flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer">
+            <span>Skill Map</span>
+            <span class="rounded-full soft-error border px-2 py-0.5 text-xs font-mono text-[var(--error)]">3</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="border-t border-[var(--border)] p-3 text-xs text-[var(--muted-foreground)] flex items-center justify-between">
+        <button onclick="openProvenance()" class="hover:text-[var(--foreground)] underline cursor-pointer">Data &amp; model info</button>
+        <span>Public API</span>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <!-- Compact Sticky Top Bar -->
+      <header class="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--background)] px-4 sm:px-6">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="lg:hidden inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-mono text-xs font-bold">CF</span>
+          <span id="breadcrumb-group" class="hidden sm:inline text-xs text-[var(--muted-foreground)]">My Training</span>
+          <span class="hidden sm:inline text-xs text-[var(--muted-foreground)]">/</span>
+          <h1 id="breadcrumb-title" class="truncate text-sm font-semibold text-[var(--foreground)]">Today</h1>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <!-- Contextual Filter Popover Button (Explore only) -->
+          <div id="filter-btn-wrap" class="relative hidden">
+            <button onclick="toggleFilterPop()" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer">
+              <span>Filters</span>
+              <span id="filter-active-pill" class="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-mono text-xs text-[var(--muted-foreground)]">All time · UTC</span>
+            </button>
+            <div id="filter-popover" class="hidden absolute right-0 mt-2 w-72 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-lg z-30 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-[var(--foreground)]">Scope public history</span>
+                <button onclick="setFilterPreset('All time', 'UTC')" class="text-xs text-[var(--primary)] hover:underline cursor-pointer">Reset</button>
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Date range</div>
+                <div class="grid grid-cols-4 gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 text-xs">
+                  <button onclick="setFilterPreset('30D', currentZone)" class="rounded py-1 hover:bg-[var(--card)] cursor-pointer">30D</button>
+                  <button onclick="setFilterPreset('90D', currentZone)" class="rounded py-1 hover:bg-[var(--card)] cursor-pointer">90D</button>
+                  <button onclick="setFilterPreset('1Y', currentZone)" class="rounded py-1 hover:bg-[var(--card)] cursor-pointer">1Y</button>
+                  <button onclick="setFilterPreset('All time', currentZone)" class="rounded py-1 bg-[var(--card)] font-semibold cursor-pointer">All</button>
+                </div>
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Calendar timezone</div>
+                <div class="flex flex-wrap gap-1.5 text-xs">
+                  <button onclick="setFilterPreset(currentRange, 'UTC')" class="rounded-md border border-[var(--border)] px-2 py-1 hover:border-[var(--primary)] cursor-pointer">UTC</button>
+                  <button onclick="setFilterPreset(currentRange, 'IST')" class="rounded-md border border-[var(--border)] px-2 py-1 hover:border-[var(--primary)] cursor-pointer">IST · Kolkata</button>
+                  <button onclick="setFilterPreset(currentRange, 'UTC+3')" class="rounded-md border border-[var(--border)] px-2 py-1 hover:border-[var(--primary)] cursor-pointer">CF · UTC+3</button>
+                </div>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">Lifetime first attempts &amp; solves stay accurate across inclusive dates.</p>
+            </div>
+          </div>
+
+          <button onclick="openCmd()" class="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">
+            <span class="hidden sm:inline">Search handle or jump…</span>
+            <span class="sm:hidden">Search</span>
+            <kbd class="hidden sm:inline rounded border border-[var(--border)] px-1 font-mono text-xs">⌘K</kbd>
+          </button>
+
+          <span class="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 h-8 text-xs text-[var(--muted-foreground)]">
+            <span class="h-2 w-2 rounded-full bg-[var(--success)]"></span>
+            <span class="font-mono">Synced 2m ago</span>
+          </span>
+
+          <button onclick="openProvenance()" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--foreground)] cursor-pointer">
+            <span>Guest</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Viewport Container -->
+      <main id="main-content" class="mx-auto w-full max-w-5xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:pb-10"></main>
+
+      <!-- Mobile Bottom Navigation Bar -->
+      <nav class="fixed bottom-0 left-0 right-0 z-20 grid grid-cols-5 border-t border-[var(--border)] bg-[var(--card)] py-1.5 text-xs lg:hidden">
+        <button data-mnav="today" onclick="setView('today')" class="flex flex-col items-center gap-0.5 py-1 text-[var(--muted-foreground)] cursor-pointer">
+          <span>Today</span>
+        </button>
+        <button data-mnav="practice" onclick="setView('practice')" class="flex flex-col items-center gap-0.5 py-1 text-[var(--muted-foreground)] cursor-pointer">
+          <span>Practice</span>
+        </button>
+        <button data-mnav="revision" onclick="setView('revision')" class="flex flex-col items-center gap-0.5 py-1 text-[var(--muted-foreground)] cursor-pointer">
+          <span>Review</span>
+        </button>
+        <button data-mnav="overview" onclick="setView('overview')" class="flex flex-col items-center gap-0.5 py-1 text-[var(--muted-foreground)] cursor-pointer">
+          <span>Overview</span>
+        </button>
+        <button data-mnav="skills" onclick="setView('skills')" class="flex flex-col items-center gap-0.5 py-1 text-[var(--muted-foreground)] cursor-pointer">
+          <span>Skills</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Provenance & Model Drawer Modal -->
+  <div id="modal-overlay" class="hidden fixed inset-0 z-40 bg-black/50 flex items-center justify-center p-4" onclick="closeModals(event)">
+    <div id="modal-box" class="w-full max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4" onclick="event.stopPropagation()"></div>
+  </div>
+
+  <script>
+    let currentView = 'today';
+    let currentRange = 'All time';
+    let currentZone = 'UTC';
+    let expandedSkill = 'trees';
+    let showSkillModel = false;
+    let showBuilderAdvanced = false;
+    let selectedMode = 'Balanced';
+    let selectedDuration = '90m · 4';
+    let overviewTab = 'topics';
+    let streakMode = 'new';
+    let revisionTab = 'focus';
+
+    const sessionItems = [
+      { id: '1945/E', name: 'Binary Search', rating: 1400, role: 'Warm-up', outcome: 'solo', feedback: 'Right', note: '' },
+      { id: '1980/D', name: 'GCD-sequence', rating: 1600, role: 'Target', outcome: 'hint', feedback: 'Hard', note: 'Edge case on removing first/last index' },
+      { id: '1955/F', name: 'Unfair Game', rating: 1700, role: 'Target', outcome: null, publicAc: true, feedback: null, note: '' },
+      { id: '1932/F', name: 'Feed Cats', rating: 1800, role: 'Stretch', outcome: null, publicAc: false, feedback: null, note: '' },
+    ];
+
+    const reviewCards = [
+      { id: '1923/D', name: 'Slimes', rating: 1600, mistake: 'Edge case', overdue: '2d overdue', note: 'Binary search works only when segment has at least two distinct values (all-equal segments never merge).', streak: 2, ef: 2.35, interval: 6, revealed: false },
+      { id: '1881/F', name: 'Minimum Maximum Distance', rating: 1700, mistake: 'Missed observation', overdue: 'Due today', note: 'Answer is ceil(diameter of marked vertices / 2). Find farthest marked vertex twice via BFS/DFS.', streak: 1, ef: 2.50, interval: 3, revealed: false },
+      { id: '1914/E2', name: 'Game with Marbles', rating: 1400, mistake: 'Greedy exchange', overdue: 'Due today', note: 'Sort by a[i] + b[i] descending — taking index i gains a[i]-1 and denies opponent b[i]-1.', streak: 3, ef: 2.60, interval: 14, revealed: false },
+    ];
+    let reviewIdx = 0;
+
+    const skillsData = {
+      focus: [
+        { tag: 'trees', est: 1510, gap: -141, wins: 18, n: 29, flag: 'Stuck at 1500–1800', official: '4/8', practice: '14/21', recent90: 6, trend: 'Steady', mass: '14.2 (High)', v1: '-5 pts', bands: [['1200–1399','6/6',true],['1400–1599','8/10',true],['1600–1799','3/9',false],['1800–1999','1/4',false]] },
+        { tag: 'dp', est: 1545, gap: -106, wins: 41, n: 58, flag: 'Harder in contests', official: '9/19', practice: '32/39', recent90: 11, trend: 'Improving', mass: '24.8 (High)', v1: '-3 pts', bands: [['1200–1399','14/15',true],['1400–1599','15/18',true],['1600–1799','9/17',false],['1800–1999','3/8',false]] },
+        { tag: 'graphs', est: 1570, gap: -81, wins: 22, n: 33, flag: 'Stuck at 1600–1800', official: '5/10', practice: '17/23', recent90: 4, trend: 'Steady', mass: '11.6 (Moderate)', v1: '-2 pts', bands: [['1200–1399','8/9',true],['1400–1599','9/11',true],['1600–1799','4/10',false],['1800–1999','1/3',false]] },
+      ],
+      refresh: [
+        { tag: 'combinatorics', est: 1620, gap: -31, wins: 19, n: 24, lastDays: '112d ago' },
+      ],
+      strong: [
+        { tag: 'binary search', est: 1745, gap: +94, wins: 122, n: 128 },
+        { tag: 'greedy', est: 1710, gap: +59, wins: 484, n: 515 },
+        { tag: 'two pointers', est: 1695, gap: +44, wins: 76, n: 78 },
+      ],
+      lowData: ['flows', 'string suffix structures', 'divide and conquer', 'probabilities', 'geometry']
+    };
+
+    function setView(v) {
+      currentView = v;
+      document.getElementById('filter-popover').classList.add('hidden');
+      const isExplore = v === 'overview' || v === 'skills';
+      document.getElementById('filter-btn-wrap').classList.toggle('hidden', !isExplore);
+      document.getElementById('breadcrumb-group').textContent = isExplore ? 'Explore · shashank2401' : 'My Training';
+      const titles = { today: 'Today', practice: 'Practice', revision: 'Revision & Journal', overview: 'Overview', skills: 'Skill Map' };
+      document.getElementById('breadcrumb-title').textContent = titles[v];
+
+      document.querySelectorAll('.nav-btn').forEach(b => {
+        b.classList.toggle('nav-active', b.dataset.nav === v);
+      });
+      document.querySelectorAll('[data-mnav]').forEach(b => {
+        b.classList.toggle('text-[var(--primary)]', b.dataset.mnav === v);
+        b.classList.toggle('font-semibold', b.dataset.mnav === v);
+      });
+      render();
+    }
+
+    function toggleFilterPop() {
+      document.getElementById('filter-popover').classList.toggle('hidden');
+    }
+
+    function setFilterPreset(range, zone) {
+      currentRange = range;
+      currentZone = zone;
+      document.getElementById('filter-active-pill').textContent = range + ' · ' + zone;
+      document.getElementById('filter-popover').classList.add('hidden');
+      render();
+    }
+
+    function openProvenance() {
+      const box = document.getElementById('modal-box');
+      box.innerHTML = `
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold">Data sources &amp; model honesty</h2>
+          <button onclick="hideModal()" class="rounded-md px-2 py-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">Close</button>
+        </div>
+        <div class="space-y-3 text-xs leading-relaxed text-[var(--muted-foreground)]">
+          <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Official Codeforces data</div>
+            <p>Ratings, contests, and submissions come directly from the public Codeforces API (no HTML scraping). Restricted or private submissions can be absent from public history.</p>
+          </div>
+          <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">CF Intelligence estimates</div>
+            <p>Skill Map levels (~1510) and target-band bottlenecks are descriptive difficulty-adjusted heuristics (400-scale regularized logistic fit with 120-day recency decay). They guide practice—they are not official Codeforces ratings or calibrated solve probabilities.</p>
+          </div>
+          <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Private training journal</div>
+            <p>Session outcomes, mistake reflections, and spaced recall schedules stay in your browser as Guest, or sync privately when signed in with GitHub or Google. Picking a handle never claims ownership of a Codeforces account.</p>
+          </div>
+        </div>
+      `;
+      document.getElementById('modal-overlay').classList.remove('hidden');
+    }
+
+    function openCmd() {
+      const box = document.getElementById('modal-box');
+      box.innerHTML = `
+        <div class="space-y-3">
+          <div class="flex items-center justify-between border-b border-[var(--border)] pb-2.5">
+            <input type="text" placeholder="Jump to any Codeforces handle or page…" class="w-full bg-transparent text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none" autofocus />
+            <button onclick="hideModal()" class="text-xs font-mono text-[var(--muted-foreground)] cursor-pointer">ESC</button>
+          </div>
+          <div class="space-y-1 text-xs">
+            <div class="px-2 py-1 text-[var(--muted-foreground)] font-medium">Quick jump</div>
+            <button onclick="hideModal(); setView('today')" class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-[var(--background)] cursor-pointer"><span>My Training → Today</span><span class="font-mono text-[var(--muted-foreground)]">/training</span></button>
+            <button onclick="hideModal(); setView('skills')" class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-[var(--background)] cursor-pointer"><span>Explore → shashank2401 Skill Map</span><span class="font-mono text-[var(--muted-foreground)]">/u/shashank2401/skills</span></button>
+            <button onclick="hideModal(); setView('practice')" class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-[var(--background)] cursor-pointer"><span>Resume Active Balanced Session</span><span class="font-mono text-[var(--primary)]">2/4 solved</span></button>
+          </div>
+          <div class="pt-1 border-t border-[var(--border)] flex flex-wrap gap-1.5 text-xs">
+            <span class="text-[var(--muted-foreground)] py-1">Public profiles:</span>
+            <button onclick="hideModal(); setView('overview')" class="rounded-md border border-[var(--border)] px-2 py-1 font-mono hover:border-[var(--primary)] cursor-pointer">shashank2401</button>
+            <button onclick="hideModal(); setView('overview')" class="rounded-md border border-[var(--border)] px-2 py-1 font-mono hover:border-[var(--primary)] cursor-pointer">tourist</button>
+            <button onclick="hideModal(); setView('overview')" class="rounded-md border border-[var(--border)] px-2 py-1 font-mono hover:border-[var(--primary)] cursor-pointer">Petr</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('modal-overlay').classList.remove('hidden');
+    }
+
+    function closeModals(e) { if (e.target.id === 'modal-overlay') hideModal(); }
+    function hideModal() { document.getElementById('modal-overlay').classList.add('hidden'); }
+
+    function logOutcome(idx, outcome) {
+      sessionItems[idx].outcome = outcome;
+      sessionItems[idx].publicAc = false;
+      render();
+    }
+    function dismissAc(idx) {
+      sessionItems[idx].publicAc = false;
+      render();
+    }
+    function gradeCard(grade) {
+      reviewCards.splice(reviewIdx, 1);
+      if (reviewIdx >= reviewCards.length) reviewIdx = 0;
+      const badge = document.getElementById('sidebar-due-badge');
+      badge.textContent = String(reviewCards.length);
+      badge.classList.toggle('hidden', reviewCards.length === 0);
+      render();
+    }
+
+    function render() {
+      const el = document.getElementById('main-content');
+      if (currentView === 'today') el.innerHTML = renderToday();
+      else if (currentView === 'practice') el.innerHTML = renderPractice();
+      else if (currentView === 'revision') el.innerHTML = renderRevision();
+      else if (currentView === 'overview') el.innerHTML = renderOverview();
+      else if (currentView === 'skills') el.innerHTML = renderSkills();
+    }
+
+    function renderToday() {
+      const solved = sessionItems.filter(i => i.outcome === 'solo' || i.outcome === 'hint' || i.outcome === 'editorial').length;
+      const dueCount = reviewCards.length;
+      return `
+        <div class="space-y-5 fade-in">
+          <!-- Hero: Your Next Move -->
+          <section class="hero-wash rounded-2xl border border-[var(--border)] p-5 sm:p-6">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div class="space-y-2">
+                <div class="inline-flex items-center gap-2 text-xs font-medium text-[var(--primary)]">
+                  <span class="h-2 w-2 rounded-full bg-[var(--primary)]"></span>
+                  <span>Active session in progress</span>
+                </div>
+                <h2 class="text-xl font-semibold tracking-tight">Continue your Balanced session</h2>
+                <p class="text-sm text-[var(--muted-foreground)]">${solved} of ${sessionItems.length} solved · 1 public Codeforces AC ready to confirm</p>
+                <div class="flex flex-wrap items-center gap-3 pt-1">
+                  <div class="flex items-center gap-1.5">
+                    ${sessionItems.map(i => `<span class="h-2.5 w-2.5 rounded-full ${i.outcome === 'solo' ? 'bg-[var(--success)]' : i.outcome === 'hint' ? 'bg-[var(--warning)]' : 'border border-[var(--border)] bg-[var(--background)]'}"></span>`).join('')}
+                  </div>
+                  <span class="font-mono text-xs text-[var(--muted-foreground)] tabular-nums">24:18 / 90m budget</span>
+                </div>
+              </div>
+              <button onclick="setView('practice')" class="shrink-0 inline-flex h-10 items-center justify-center rounded-xl bg-[var(--primary)] px-5 text-sm font-semibold text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">
+                Resume Session →
+              </button>
+            </div>
+          </section>
+
+          <!-- Two-Column Actionable Row -->
+          <div class="grid gap-4 md:grid-cols-2">
+            <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 flex flex-col justify-between gap-4">
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-semibold">Review Queue</h3>
+                  <span class="rounded-full border ${dueCount ? 'soft-warning text-[var(--warning)]' : 'soft-success text-[var(--success)]'} px-2.5 py-0.5 font-mono text-xs">${dueCount ? dueCount + ' due today' : 'All caught up'}</span>
+                </div>
+                <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                  ${dueCount ? 'Spend ~8 minutes recalling key invariants from problems you previously struggled with.' : 'Great work — no recall cards due today. Check back tomorrow or review retry reminders.'}
+                </p>
+                <div class="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs">
+                  <span class="text-[var(--muted-foreground)]">Retry reminders (stuck earlier)</span>
+                  <span class="font-mono font-semibold">2</span>
+                </div>
+              </div>
+              <button onclick="setView('revision')" class="w-full h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs font-semibold text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer">
+                ${dueCount ? 'Start Focus Review (' + dueCount + ') →' : 'Open Revision & Journal →'}
+              </button>
+            </div>
+
+            <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 flex flex-col justify-between gap-4">
+              <div class="space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-semibold">7-Day Momentum</h3>
+                  <span class="font-mono text-xs text-[var(--muted-foreground)]">Journal</span>
+                </div>
+                <div class="grid grid-cols-7 gap-2 items-end h-20 pt-2">
+                  ${[['M',35],['T',65],['W',20],['T',80],['F',95],['S',30],['S',55]].map(([d,h]) => `
+                    <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+                      <div class="w-full max-w-[26px] rounded-md bg-[var(--background)] border border-[var(--border)] h-14 flex items-end overflow-hidden p-0.5">
+                        <div class="w-full rounded-sm bg-[var(--primary)]" style="height:${h}%"></div>
+                      </div>
+                      <span class="font-mono text-xs text-[var(--muted-foreground)]">${d}</span>
+                    </div>
+                  `).join('')}
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs text-[var(--muted-foreground)]">
+                  <span><strong class="font-mono text-[var(--foreground)]">6</strong> solved solo</span>
+                  <span>·</span>
+                  <span><strong class="font-mono text-[var(--foreground)]">2</strong> with hints</span>
+                  <span>·</span>
+                  <span><strong class="font-mono text-[var(--foreground)]">9</strong> recalled</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mistake Focus Insight -->
+          <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex items-center gap-2">
+                <span class="rounded-md soft-warning border px-2 py-0.5 text-xs font-medium text-[var(--warning)]">Mistake focus</span>
+                <span class="text-sm font-semibold">Edge cases appeared 4 times in the last 30 days</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)]">Most frequent on <span class="font-mono text-[var(--foreground)]">trees</span> and <span class="font-mono text-[var(--foreground)]">dp</span> problems (up from 1 in the prior 30 days).</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button onclick="revisionTab='patterns'; setView('revision')" class="h-8 rounded-lg border border-[var(--border)] px-3 text-xs font-medium hover:border-[var(--primary)] cursor-pointer">View patterns</button>
+              <button onclick="selectedMode='Weak topics'; setView('practice')" class="h-8 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Drill this →</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOverview() {
+      const streaks = {
+        new: { label: 'New problem solved', current: 14, state: 'Pending today', best: '41 days', span: '2026-12-01 → 2026-12-14' },
+        accept: { label: 'Any accepted submission', current: 14, state: 'Pending today', best: '41 days', span: '2026-12-01 → 2026-12-14' },
+        activity: { label: 'Any submission', current: 19, state: 'Active today', best: '41 days', span: '2026-11-27 → 2026-12-15' },
+      }[streakMode];
+
+      return `
+        <div class="space-y-5 fade-in">
+          <!-- 4 Clean KPI Cards (Zero duplicate telemetry bar!) -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-4 space-y-1">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>Rating</span>
+                <span class="rounded-md soft-success border px-1.5 py-0.5 font-mono text-xs text-[var(--success)]">+60</span>
+              </div>
+              <div class="font-mono text-2xl font-bold tabular-nums text-blue-500">1651</div>
+              <div class="text-xs text-[var(--muted-foreground)]">Expert · Peak <span class="font-mono">1710</span></div>
+            </div>
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-4 space-y-1">
+              <div class="text-xs text-[var(--muted-foreground)]">Problems solved</div>
+              <div class="font-mono text-2xl font-bold tabular-nums">1,012</div>
+              <div class="text-xs text-[var(--muted-foreground)]">995 rated · median <span class="font-mono">1200</span></div>
+            </div>
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-4 space-y-1">
+              <div class="text-xs text-[var(--muted-foreground)]">First-try solve rate</div>
+              <div class="font-mono text-2xl font-bold tabular-nums">57%</div>
+              <div class="text-xs text-[var(--muted-foreground)]">604 of 1,060 lifetime</div>
+            </div>
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-4 space-y-1">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>Solve streak</span>
+                <span class="rounded-md soft-warning border px-1.5 py-0.5 text-xs text-[var(--warning)]">Pending</span>
+              </div>
+              <div class="font-mono text-2xl font-bold tabular-nums">14 days</div>
+              <div class="text-xs text-[var(--muted-foreground)]">Best 41d · ${currentZone}</div>
+            </div>
+          </div>
+
+          <!-- Single Plain-Language Focus Callout -->
+          <div class="rounded-xl border border-[var(--card-border)] border-l-4 border-l-[var(--primary)] bg-[var(--card)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold text-[var(--primary)]">Estimated focus area</span>
+                <span class="text-sm font-semibold">Trees is your biggest bottleneck around 1600–1800</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)]">3 of 9 solved in your target difficulty range (estimated readiness ~1510 vs ~1651 overall).</p>
+            </div>
+            <button onclick="setView('skills')" class="shrink-0 h-9 rounded-lg bg-[var(--primary)] px-3.5 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Inspect Skill Map →</button>
+          </div>
+
+          <!-- Primary Charts -->
+          <div class="grid gap-4 lg:grid-cols-2">
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-sm font-semibold">Rating progression</h3>
+                  <p class="text-xs text-[var(--muted-foreground)]">114 rated contests · Official Codeforces</p>
+                </div>
+                <span class="font-mono text-xs text-[var(--success)]">+60 latest</span>
+              </div>
+              <svg viewBox="0 0 400 150" class="w-full h-36">
+                <rect x="0" y="0" width="400" height="45" fill="#3b82f6" fill-opacity="0.06"/>
+                <rect x="0" y="45" width="400" height="45" fill="#06b6d4" fill-opacity="0.06"/>
+                <rect x="0" y="90" width="400" height="60" fill="#10b981" fill-opacity="0.06"/>
+                <line x1="0" y1="45" x2="400" y2="45" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3"/>
+                <line x1="0" y1="90" x2="400" y2="90" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3"/>
+                <path d="M10 132 L45 104 L85 95 L130 82 L175 76 L215 58 L255 64 L295 44 L335 30 L365 40 L392 28" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="392" cy="28" r="4" fill="var(--primary)"/>
+                <text x="6" y="40" fill="var(--muted-foreground)" font-size="12" font-family="monospace">1600</text>
+                <text x="6" y="85" fill="var(--muted-foreground)" font-size="12" font-family="monospace">1400</text>
+              </svg>
+            </div>
+
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-sm font-semibold">Solved by difficulty</h3>
+                  <p class="text-xs text-[var(--muted-foreground)]">${currentRange} · unique first acceptances</p>
+                </div>
+                <span class="font-mono text-xs text-[var(--muted-foreground)]">Rating 1651</span>
+              </div>
+              <div class="flex items-end gap-1.5 h-36 pt-4">
+                ${[['800',95,'#64748b'],['1000',45,'#64748b'],['1200',60,'#10b981'],['1300',68,'#10b981'],['1400',64,'#06b6d4'],['1500',58,'#06b6d4'],['1600',56,'#3b82f6'],['1700',44,'#3b82f6'],['1800',24,'#3b82f6'],['1900',12,'#c026d3']].map(([r,h,c]) => `
+                  <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
+                    <div class="w-full rounded-t-md" style="height:${h}%; background:${c}; opacity:0.85"></div>
+                    <span class="font-mono text-xs text-[var(--muted-foreground)]">${r.slice(0,2)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Streaks & Tabbed Deep-Dive (Replaces 7 stacked cards!) -->
+          <div class="grid gap-4 lg:grid-cols-2">
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold">Consistency &amp; streaks</h3>
+                <div class="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-xs">
+                  ${[['new','New solves'],['accept','Any AC'],['activity','Any sub']].map(([k,l]) => `
+                    <button onclick="streakMode='${k}'; render()" class="rounded-md px-2 py-0.5 cursor-pointer ${streakMode===k ? 'bg-[var(--card)] font-semibold text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}">${l}</button>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3.5 flex items-center justify-between">
+                <div>
+                  <div class="text-xs text-[var(--muted-foreground)]">${streaks.label}</div>
+                  <div class="mt-0.5 flex items-center gap-2">
+                    <span class="font-mono text-xl font-bold">${streaks.current} days</span>
+                    <span class="rounded-full soft-warning border px-2 py-0.5 text-xs text-[var(--warning)]">${streaks.state}</span>
+                  </div>
+                </div>
+                <div class="text-right text-xs text-[var(--muted-foreground)]">
+                  <div>Best: <strong class="font-mono text-[var(--foreground)]">${streaks.best}</strong></div>
+                  <div class="font-mono">${streaks.span}</div>
+                </div>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)]">Pending today preserves yesterday's streak until local midnight (${currentZone}).</p>
+            </div>
+
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold">Breakdowns</h3>
+                <div class="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-xs">
+                  ${[['topics','Topics'],['verdicts','Verdicts'],['contests','Recent contests']].map(([k,l]) => `
+                    <button onclick="overviewTab='${k}'; render()" class="rounded-md px-2 py-0.5 cursor-pointer ${overviewTab===k ? 'bg-[var(--card)] font-semibold text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}">${l}</button>
+                  `).join('')}
+                </div>
+              </div>
+              ${overviewTab === 'topics' ? `
+                <div class="space-y-2.5 text-xs">
+                  ${[['greedy',484,94],['math',468,91],['implementation',233,45],['dp',158,31]].map(([t,c,w]) => `
+                    <div class="space-y-1">
+                      <div class="flex justify-between"><span>${t}</span><span class="font-mono text-[var(--muted-foreground)]">${c}</span></div>
+                      <div class="h-1.5 rounded-full bg-[var(--background)] overflow-hidden"><div class="h-full rounded-full bg-[var(--primary)]" style="width:${w}%"></div></div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : overviewTab === 'verdicts' ? `
+                <div class="space-y-2.5 text-xs">
+                  ${[['Accepted (OK)',1054,48,'var(--success)'],['Wrong Answer',742,34,'var(--error)'],['Time Limit Exceeded',241,11,'var(--warning)'],['Runtime Error',92,4,'var(--muted-foreground)']].map(([t,c,w,col]) => `
+                    <div class="space-y-1">
+                      <div class="flex justify-between"><span>${t}</span><span class="font-mono text-[var(--muted-foreground)]">${c} (${w}%)</span></div>
+                      <div class="h-1.5 rounded-full bg-[var(--background)] overflow-hidden"><div class="h-full rounded-full" style="width:${w}%; background:${col}"></div></div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : `
+                <div class="divide-y divide-[var(--border)] text-xs">
+                  ${[['Codeforces Round 1110 (Div. 1+2)','Rank #1149 · 1591 → 1651','+60',true],['Educational Round 188','Rank #1820 · 1605 → 1591','-14',false],['Codeforces Round 1108 (Div. 2)','Rank #982 · 1569 → 1605','+36',true]].map(([n,sub,d,pos]) => `
+                    <div class="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
+                      <div class="min-w-0"><div class="truncate font-medium">${n}</div><div class="font-mono text-[var(--muted-foreground)]">${sub}</div></div>
+                      <span class="shrink-0 rounded-md border px-2 py-0.5 font-mono ${pos ? 'soft-success text-[var(--success)]' : 'soft-error text-[var(--error)]'}">${d}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSkills() {
+      return `
+        <div class="space-y-5 fade-in">
+          <div class="flex flex-wrap items-end justify-between gap-3">
+            <div class="space-y-1">
+              <h2 class="text-xl font-semibold tracking-tight">Skill Map</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">Estimated topic readiness relative to your ~1651 overall baseline. Low-data topics stay separate from confirmed gaps.</p>
+            </div>
+            <button onclick="showSkillModel=!showSkillModel; render()" class="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer">
+              ${showSkillModel ? 'Hide how estimates work' : 'How estimates work'}
+            </button>
+          </div>
+
+          ${showSkillModel ? `
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs leading-relaxed text-[var(--muted-foreground)] space-y-1.5">
+              <p><strong class="text-[var(--foreground)]">Descriptive estimates, not official ratings.</strong> Each rated problem outcome is weighted by recency (120-day half-life) and split across tags. A regularized difficulty curve estimates the level where each topic sits relative to your personal baseline (~1651) and flags bottlenecks inside your target band (1450–1950).</p>
+            </div>
+          ` : ''}
+
+          <!-- Spotlight Card -->
+          <div class="rounded-xl border soft-error p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-1">
+              <div class="text-xs font-semibold text-[var(--error)]">Highest-leverage focus</div>
+              <div class="text-sm font-semibold">Trees — Bottleneck in 1600–1799 (3 of 9 solved)</div>
+              <p class="text-xs text-[var(--muted-foreground)]">Estimated readiness ~1510 (-141 vs your baseline). Focusing here removes a direct barrier to Candidate Master.</p>
+            </div>
+            <button onclick="selectedMode='Weak topics'; setView('practice')" class="shrink-0 h-9 rounded-lg bg-[var(--primary)] px-4 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Practice Trees →</button>
+          </div>
+
+          <!-- Group 1: Needs Focus -->
+          <section class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold">Needs Focus <span class="font-mono text-xs text-[var(--muted-foreground)] ml-1">${skillsData.focus.length}</span></h3>
+              <span class="text-xs text-[var(--muted-foreground)]">Click any topic for band breakdown</span>
+            </div>
+            <div class="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--card-border)] bg-[var(--card)]">
+              ${skillsData.focus.map(t => {
+                const open = expandedSkill === t.tag;
+                const barW = Math.min(48, Math.round(Math.abs(t.gap) / 250 * 48));
+                return `
+                  <div>
+                    <button onclick="expandedSkill = expandedSkill === '${t.tag}' ? null : '${t.tag}'; render()" class="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[var(--background)] cursor-pointer">
+                      <div class="flex flex-wrap items-center gap-2 min-w-[150px]">
+                        <span class="text-sm font-semibold">${t.tag}</span>
+                        <span class="rounded-md soft-error border px-2 py-0.5 text-xs text-[var(--error)]">${t.flag}</span>
+                      </div>
+                      <div class="flex items-center gap-3">
+                        <div class="relative hidden sm:block h-2 w-28 rounded-full bg-[var(--background)] border border-[var(--border)] overflow-hidden">
+                          <span class="absolute left-1/2 top-0 h-full w-px bg-[var(--muted-foreground)]"></span>
+                          <span class="absolute top-0 h-full rounded-l-full bg-[var(--error)]" style="right:50%; width:${barW}%"></span>
+                        </div>
+                        <span class="font-mono text-xs font-semibold tabular-nums">~${t.est} <span class="text-[var(--error)]">(${t.gap})</span></span>
+                        <span class="font-mono text-xs text-[var(--muted-foreground)] tabular-nums w-20 text-right">${t.wins}/${t.n} · ${Math.round(t.wins/t.n*100)}%</span>
+                      </div>
+                    </button>
+                    ${open ? `
+                      <div class="border-t border-[var(--border)] bg-[var(--background)] px-4 py-3.5 space-y-3 text-xs">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="text-[var(--muted-foreground)]">By rating band:</span>
+                          ${t.bands.map(([b,r,ok]) => `
+                            <span class="rounded-md border px-2 py-0.5 font-mono ${ok ? 'soft-success text-[var(--success)]' : 'soft-error text-[var(--error)]'}">${b}: ${r}</span>
+                          `).join('')}
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                          <div class="flex flex-wrap gap-4 text-[var(--muted-foreground)]">
+                            <span>Official contests: <strong class="font-mono text-[var(--foreground)]">${t.official}</strong></span>
+                            <span>Practice: <strong class="font-mono text-[var(--foreground)]">${t.practice}</strong></span>
+                            <span>Last 90d: <strong class="font-mono text-[var(--foreground)]">${t.recent90}</strong> · ${t.trend}</span>
+                          </div>
+                          <button onclick="selectedMode='Weak topics'; setView('practice')" class="h-8 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Practice ${t.tag} →</button>
+                        </div>
+                        <details class="text-xs text-[var(--muted-foreground)]">
+                          <summary class="cursor-pointer hover:text-[var(--foreground)]">Model telemetry (advanced)</summary>
+                          <div class="mt-1.5 font-mono">Evidence mass: ${t.mass} · Clipped: none · Legacy V1 residual: ${t.v1}</div>
+                        </details>
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+
+          <!-- Group 2 & 3 Compact -->
+          <div class="grid gap-4 md:grid-cols-2">
+            <section class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-4 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-semibold">Strengths <span class="font-mono text-xs text-[var(--muted-foreground)] ml-1">${skillsData.strong.length}</span></h3>
+                <span class="text-xs text-[var(--success)]">Above baseline</span>
+              </div>
+              <div class="divide-y divide-[var(--border)] text-xs">
+                ${skillsData.strong.map(t => `
+                  <div class="py-2 flex items-center justify-between">
+                    <span class="font-medium">${t.tag}</span>
+                    <span class="font-mono"><strong class="text-[var(--success)]">~${t.est} (+${t.gap})</strong> · ${t.wins}/${t.n}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </section>
+
+            <section class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-4 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-semibold">Not enough data yet <span class="font-mono text-xs text-[var(--muted-foreground)] ml-1">${skillsData.lowData.length}</span></h3>
+                <span class="text-xs text-[var(--muted-foreground)]">Not proven weaknesses</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)]">Core Expert-tier topics with too few recent attempts to estimate reliably. Pick any to run a short diagnostic drill.</p>
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                ${skillsData.lowData.map(g => `
+                  <button onclick="selectedMode='Weak topics'; setView('practice')" class="rounded-md border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 font-mono text-xs hover:border-[var(--primary)] cursor-pointer">${g} →</button>
+                `).join('')}
+              </div>
+            </section>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPractice() {
+      const done = sessionItems.filter(i => i.outcome === 'solo' || i.outcome === 'hint' || i.outcome === 'editorial').length;
+      const pct = Math.round(done / sessionItems.length * 100);
+      return `
+        <div class="space-y-6 fade-in">
+          <!-- Active Session Runner (Clean, Distraction-Free) -->
+          <section class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden">
+            <div class="border-b border-[var(--border)] p-4 sm:p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-base font-semibold">Active Session</h2>
+                  <span class="rounded-md soft-primary border px-2 py-0.5 text-xs font-medium text-[var(--primary)]">Balanced</span>
+                  <span class="font-mono text-xs text-[var(--muted-foreground)] tabular-nums">31:08 / 90m</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button onclick="setView('today')" class="h-8 rounded-lg bg-[var(--primary)] px-3.5 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Wrap up &amp; finish</button>
+                </div>
+              </div>
+              <div class="space-y-1.5">
+                <div class="flex justify-between text-xs text-[var(--muted-foreground)]">
+                  <span><strong class="font-mono text-[var(--foreground)]">${done} / ${sessionItems.length}</strong> solved · Tags hidden (spoiler-safe)</span>
+                  <span class="font-mono">${pct}%</span>
+                </div>
+                <div class="h-1.5 w-full rounded-full bg-[var(--background)] overflow-hidden">
+                  <div class="h-full rounded-full bg-[var(--primary)] transition-all" style="width:${pct}%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="divide-y divide-[var(--border)]">
+              ${sessionItems.map((item, idx) => `
+                <div class="p-4 space-y-3 ${item.publicAc ? 'soft-primary' : ''}">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="space-y-1 min-w-0">
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span class="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 font-mono text-[var(--muted-foreground)]">${item.role}</span>
+                        <span class="font-mono font-semibold tabular-nums">${item.rating}</span>
+                        ${item.note ? `<span class="text-[var(--muted-foreground)] truncate">· ${item.note}</span>` : ''}
+                      </div>
+                      <div class="text-sm font-semibold text-[var(--primary)]">${item.id} · ${item.name} ↗</div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      ${item.outcome ? `
+                        <span class="rounded-md border px-2.5 py-1 text-xs font-medium ${item.outcome === 'solo' ? 'soft-success text-[var(--success)]' : item.outcome === 'stuck' ? 'soft-error text-[var(--error)]' : 'soft-warning text-[var(--warning)]'}">
+                          ${item.outcome === 'solo' ? 'Solved Solo' : item.outcome === 'hint' ? 'With Hint' : item.outcome === 'editorial' ? 'Used Editorial' : 'Stuck'}
+                        </span>
+                        <button onclick="logOutcome(${idx}, null)" class="h-7 rounded-md px-2 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">Undo</button>
+                      ` : !item.publicAc ? `
+                        <button onclick="logOutcome(${idx}, 'solo')" class="h-8 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Solved Solo</button>
+                        <button onclick="logOutcome(${idx}, 'hint')" class="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs hover:border-[var(--primary)] cursor-pointer">Hint</button>
+                        <button onclick="logOutcome(${idx}, 'editorial')" class="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs hover:border-[var(--primary)] cursor-pointer">Editorial</button>
+                        <button onclick="logOutcome(${idx}, 'stuck')" class="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs text-[var(--error)] cursor-pointer">Stuck</button>
+                      ` : ''}
+                    </div>
+                  </div>
+
+                  ${item.publicAc ? `
+                    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-xs">
+                      <span class="font-medium">Accepted on Codeforces! How did you solve it?</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button onclick="logOutcome(${idx}, 'solo')" class="h-7 rounded-md bg-[var(--primary)] px-2.5 font-semibold text-[var(--primary-foreground)] cursor-pointer">Solo</button>
+                        <button onclick="logOutcome(${idx}, 'hint')" class="h-7 rounded-md border border-[var(--border)] px-2.5 cursor-pointer">With hint</button>
+                        <button onclick="logOutcome(${idx}, 'editorial')" class="h-7 rounded-md border border-[var(--border)] px-2.5 cursor-pointer">Editorial</button>
+                        <button onclick="dismissAc(${idx})" class="h-7 rounded-md px-2 text-[var(--muted-foreground)] cursor-pointer">Dismiss</button>
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </section>
+
+          <!-- Intent-First Quick-Start Builder -->
+          <section class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-semibold">Build a new session</h3>
+                <p class="text-xs text-[var(--muted-foreground)]">Pick a goal and time budget — difficulty calibrates automatically from your history.</p>
+              </div>
+              <button onclick="showBuilderAdvanced=!showBuilderAdvanced; render()" class="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer">
+                ${showBuilderAdvanced ? 'Hide custom limits' : 'Fine-tune difficulty &amp; filters'}
+              </button>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-left">
+              ${[
+                ['Balanced','Warm-up → target → stretch'],
+                ['Weak topics','Target your biggest gaps'],
+                ['Level Up','Push +200 above comfort'],
+                ['Speed Drill','Fast fluency & implementation'],
+                ['Retry Stuck','Revisit unresolved attempts'],
+                ['Upsolve','Finish missed contest problems'],
+              ].map(([m,d]) => `
+                <button onclick="selectedMode='${m}'; render()" class="rounded-xl border p-3 text-left transition cursor-pointer ${selectedMode===m ? 'soft-primary border-[var(--primary)]' : 'border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]'}">
+                  <div class="text-xs font-semibold">${m}</div>
+                  <div class="mt-0.5 text-xs text-[var(--muted-foreground)]">${d}</div>
+                </button>
+              `).join('')}
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="text-[var(--muted-foreground)] mr-1">Length:</span>
+                ${['30m · 2','60m · 3','90m · 4','120m · 5'].map(dur => `
+                  <button onclick="selectedDuration='${dur}'; render()" class="rounded-lg border px-2.5 py-1 font-mono cursor-pointer ${selectedDuration===dur ? 'soft-primary text-[var(--primary)] font-semibold' : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]'}">${dur}</button>
+                `).join('')}
+              </div>
+              <button class="h-9 rounded-lg bg-[var(--primary)] px-4 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Generate ${selectedMode} Set</button>
+            </div>
+
+            ${showBuilderAdvanced ? `
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-[var(--border)] pt-4 text-xs">
+                <label class="space-y-1"><span class="text-[var(--muted-foreground)]">Rating goal</span><input placeholder="Auto (~1651)" class="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono" /></label>
+                <label class="space-y-1"><span class="text-[var(--muted-foreground)]">Min rating</span><input placeholder="Auto" class="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono" /></label>
+                <label class="space-y-1"><span class="text-[var(--muted-foreground)]">Max rating</span><input placeholder="No limit" class="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono" /></label>
+                <label class="space-y-1"><span class="text-[var(--muted-foreground)]">Topic tag</span><input placeholder="Any topic" class="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono" /></label>
+              </div>
+            ` : ''}
+          </section>
+        </div>
+      `;
+    }
+
+    function renderRevision() {
+      const card = reviewCards[reviewIdx];
+      return `
+        <div class="space-y-5 fade-in">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex rounded-xl border border-[var(--border)] bg-[var(--card)] p-1 text-xs">
+              ${[['focus','Focus Review (' + reviewCards.length + ')'],['patterns','Mistake Insights'],['bookmarks','Bookmarks (4)']].map(([k,l]) => `
+                <button onclick="revisionTab='${k}'; render()" class="rounded-lg px-3 py-1.5 cursor-pointer ${revisionTab===k ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold' : 'text-[var(--muted-foreground)]'}">${l}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${revisionTab === 'focus' ? (card ? `
+            <div class="mx-auto max-w-2xl rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-6 space-y-5">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="font-mono text-[var(--muted-foreground)]">Card ${reviewIdx + 1} of ${reviewCards.length}</span>
+                <div class="flex items-center gap-2">
+                  <span class="rounded-md soft-warning border px-2 py-0.5 text-[var(--warning)]">${card.overdue}</span>
+                  <span class="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-0.5">${card.mistake}</span>
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <div class="flex items-center gap-2">
+                  <span class="font-mono text-xs font-semibold rounded bg-[var(--background)] border border-[var(--border)] px-2 py-0.5">${card.rating}</span>
+                  <h2 class="text-lg font-semibold text-[var(--primary)]">${card.id} · ${card.name} ↗</h2>
+                </div>
+                <p class="text-sm text-[var(--muted-foreground)]">Before revealing your notes, can you state the core observation or edge case from memory?</p>
+              </div>
+
+              ${card.revealed ? `
+                <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4 space-y-2 text-sm leading-relaxed">
+                  <div class="text-xs font-semibold text-[var(--muted-foreground)]">Your takeaway note</div>
+                  <p>${card.note}</p>
+                </div>
+              ` : `
+                <button onclick="reviewCards[${reviewIdx}].revealed=true; render()" class="w-full h-11 rounded-xl border border-dashed border-[var(--border)] bg-[var(--background)] text-xs font-semibold text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer">
+                  Reveal my notes &amp; grade recall
+                </button>
+              `}
+
+              <div class="space-y-2 pt-2 border-t border-[var(--border)]">
+                <div class="text-xs text-[var(--muted-foreground)]">How well did you recall the solution?</div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <button onclick="gradeCard('forgot')" class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 hover:border-[var(--error)] cursor-pointer">
+                    <div class="font-semibold text-[var(--error)]">Forgot</div>
+                    <div class="font-mono text-[var(--muted-foreground)]">Tomorrow</div>
+                  </button>
+                  <button onclick="gradeCard('hard')" class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 hover:border-[var(--warning)] cursor-pointer">
+                    <div class="font-semibold text-[var(--warning)]">Needed Hint</div>
+                    <div class="font-mono text-[var(--muted-foreground)]">3 days</div>
+                  </button>
+                  <button onclick="gradeCard('good')" class="rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] p-2.5 cursor-pointer">
+                    <div class="font-semibold">Recalled</div>
+                    <div class="font-mono opacity-90">6 days</div>
+                  </button>
+                  <button onclick="gradeCard('easy')" class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 hover:border-[var(--success)] cursor-pointer">
+                    <div class="font-semibold text-[var(--success)]">Effortless</div>
+                    <div class="font-mono text-[var(--muted-foreground)]">12 days</div>
+                  </button>
+                </div>
+              </div>
+
+              <details class="text-xs text-[var(--muted-foreground)]">
+                <summary class="cursor-pointer hover:text-[var(--foreground)]">Schedule details</summary>
+                <div class="mt-1.5 font-mono">Independent streak: ${card.streak} · Ease factor: ${card.ef.toFixed(2)} · Current interval: ${card.interval}d</div>
+              </details>
+            </div>
+          ` : `
+            <div class="mx-auto max-w-lg rounded-2xl border soft-success p-8 text-center space-y-3">
+              <div class="text-lg font-semibold">Today's focus review is complete!</div>
+              <p class="text-xs text-[var(--muted-foreground)]">All due recall cards have been scheduled. Your next reviews will appear automatically when due.</p>
+              <button onclick="setView('practice')" class="h-9 rounded-lg bg-[var(--primary)] px-4 text-xs font-semibold text-[var(--primary-foreground)] cursor-pointer">Head to Practice →</button>
+            </div>
+          `) : revisionTab === 'patterns' ? `
+            <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-4">
+              <div>
+                <h2 class="text-base font-semibold">Recurring mistake patterns (30d)</h2>
+                <p class="text-xs text-[var(--muted-foreground)]">Built from your session wrap-ups and journal reflections.</p>
+              </div>
+              <div class="divide-y divide-[var(--border)] text-xs">
+                ${[
+                  ['Edge case', 4, 1, 'Appeared in trees & dp', 'Balanced'],
+                  ['Missed observation', 3, 2, 'Appeared in greedy & constructive', 'Weak topics'],
+                  ['Implementation bug', 2, 4, 'Down 50% vs prior 30d', 'Speed Drill'],
+                ].map(([cat, r, p, sub, drill]) => `
+                  <div class="py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div class="space-y-0.5">
+                      <div class="text-sm font-semibold">${cat}</div>
+                      <div class="text-[var(--muted-foreground)]">${sub} · <span class="font-mono">${r} in 30d</span> (prior ${p})</div>
+                    </div>
+                    <button onclick="selectedMode='${drill}'; setView('practice')" class="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-medium hover:border-[var(--primary)] cursor-pointer">Drill ${drill} →</button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : `
+            <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-3">
+              <h2 class="text-base font-semibold">Saved Bookmarks</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">Problems saved for later practice. Bookmarks never create overdue pressure.</p>
+              <div class="divide-y divide-[var(--border)] text-xs">
+                ${[['1991/D','Prime XOR Coloring',1800],['1974/E','Money Buys Happiness',1800],['1968/F','Equal XOR Segments',1800]].map(([id,n,r]) => `
+                  <div class="py-2.5 flex items-center justify-between">
+                    <div><span class="font-mono mr-2 text-[var(--muted-foreground)]">${r}</span><span class="font-semibold text-[var(--primary)]">${id} · ${n} ↗</span></div>
+                    <span class="text-[var(--muted-foreground)]">Saved</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    document.addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmd(); }
+      if (e.key === 'Escape') hideModal();
+    });
+
+    setView('today');
+  </script>
+</body>
+</html>
