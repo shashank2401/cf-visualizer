@@ -829,20 +829,30 @@ export default function Training({
         ) : section === "revision" ? (
           <>
             <div
-              className="segments w-fit"
+              className="segments sm:w-fit"
               role="group"
               aria-label="Revision sections"
             >
               {(
                 [
-                  ["all", "Review queue"],
-                  ["patterns", "Mistake insights"],
-                  ["bookmarks", `Bookmarks (${queue.counts.bookmarks})`],
-                  ["mastered", `Mastered (${queue.counts.mastered})`],
+                  ["all", "Review queue", "Queue"],
+                  ["patterns", "Mistake insights", "Mistakes"],
+                  [
+                    "bookmarks",
+                    `Bookmarks (${queue.counts.bookmarks})`,
+                    "Bookmarks",
+                  ],
+                  [
+                    "mastered",
+                    `Mastered (${queue.counts.mastered})`,
+                    "Mastered",
+                  ],
                 ] as const
-              ).map(([k, label]) => (
+              ).map(([k, label, compact]) => (
                 <button
                   key={k}
+                  className="max-sm:px-1.5"
+                  aria-label={label}
                   aria-pressed={
                     k === revFilter ||
                     (k === "all" &&
@@ -850,7 +860,8 @@ export default function Training({
                   }
                   onClick={() => setRevFilter(k)}
                 >
-                  {label}
+                  <span className="hidden sm:inline">{label}</span>
+                  <span className="sm:hidden">{compact}</span>
                 </button>
               ))}
             </div>

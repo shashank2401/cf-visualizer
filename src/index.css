@@ -290,6 +290,9 @@
   @apply absolute top-1 right-1 bg-card;
 }
 @media (max-width: 639px) {
+  nav[aria-label="Public sections"] .rail-link {
+    @apply flex-1 justify-center px-1 text-xs;
+  }
   .ledger thead {
     @apply sr-only;
   }
