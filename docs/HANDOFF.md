@@ -4,13 +4,11 @@ Read [AGENTS.md](../AGENTS.md) first. CF Intelligence turns public Codeforces hi
 evidence-based diagnostics, adaptive practice and private training journals. The release target is **₹0**
 including storage, domain and login. No paid fallback, automatic billing, trials or keep-alives.
 
-## Establish the checkout
+## Current release
 
-Training V2 uses `training-v2` under explicit project direction, based on
-`origin/main` at `9ed926121425450d021a7b96da72b3048e8ee892`. Preserve
-`main`, `v2-development` and `training-v2-design`. Verify the actual tip before editing.
-Check `git status -sb`, `git log -1 --format='%H %s'` and `git merge-base --is-ancestor 354ccf5 HEAD`.
-The release documentation follows that test checkpoint. Inspect the current source and later commits.
+The production redesign shipped from `main` at [`e3741cc`](https://github.com/shashank2401/cf-visualizer/commit/e3741cc644fb8416e1f806329a757609a6eaf0a4). [Main CI](https://github.com/shashank2401/cf-visualizer/actions/runs/49672066236) passed and Render reported the manual deployment live. The release environment could not independently verify public HTTP readiness or real OAuth because its proxy blocked the site. For local setup use the [README](../README.md#run-locally). Branch and rollout instructions below describe earlier milestones.
+
+## Historical checkpoints
 
 | Stage | Checkpoint and scope |
 |---|---|
@@ -21,13 +19,13 @@ The release documentation follows that test checkpoint. Inspect the current sour
 
 ## Product experience redesign
 
-Work on `product-experience-redesign` started at `b2989289`. The implementation through `af0a977` covers [phases 0–5](PRODUCT_EXPERIENCE_REDESIGN.md#12-prioritized-execution-plan-for-astra). The older checkout instructions above describe Training V2 history.
+Work on `product-experience-redesign` started at `b2989289`. The implementation through `af0a977` covers [phases 0–5](PRODUCT_EXPERIENCE_REDESIGN.md#12-prioritized-execution-plan-for-astra).
 
 - Explore and My Training share navigation and theme controls. Public browsing keeps its own handle. Model details are available from Skill Map and the data guide.
 - Today, the practice builder, active sessions, wrap-up, five-card review, mistake insights and progress use the existing workspace and scheduling functions. Save & Start writes once. Public acceptances still require individual confirmation.
 - Validation used disposable PostgreSQL and Chromium. All 108 Vitest tests and 29 Playwright workflows passed, including two new workflows for Save & Start and keyboard review. Lint, typecheck, production build, dependency audit and whitespace checks passed.
 - Light and dark checks covered 1440×900, 1024×768, 768×1024 and 390×844 with synthetic profiles. Keyboard checks covered the command palette, scrolling comparison data and reviewing a full set. Automated accessibility checks are not a formal conformance assessment.
-- No server, schema, dependencies, production data or rollout settings changed. No merge or deployment. Before a future release, review this branch and run the existing live-provider smoke checks in an authorized environment.
+- No server, schema, dependencies, production data or rollout settings changed. The production release followed the implementation checks above.
 
 ## Training V2 · Release acceptance
 

@@ -140,3 +140,7 @@ bundles and isolated restore passed. No merge, activation or deployment.
 ## Product experience redesign · 2026-12-16
 
 Completed the six frontend phases on `product-experience-redesign` from `b2989289` through `af0a977`. Unified navigation, reorganized public analysis around evidence and practice actions, and simplified the daily training and recall loop. Preserved the existing V1/V2 and public acceptance safeguards. See [handoff](HANDOFF.md#product-experience-redesign) for validation and release boundaries.
+
+## Community README · 2026-12-16
+
+Updated the README for the released redesign with sample-data screenshots, setup from `main`, and links to the engineering guides. Checked all six public branch histories for credentials and private artifacts. No history or branches were removed. See the [release handoff](HANDOFF.md#current-release).
