@@ -453,7 +453,7 @@ test("RV-05: detects distinct active sessions on import and lets user resolve ex
   await page.getByRole("button", { name: "Generate session" }).click();
   await page.getByRole("button", { name: "Save session" }).click();
   await page.getByRole("button", { name: "Start practice" }).click();
-  await page.getByRole("button", { name: "Mark solved" }).click();
+  await page.getByRole("button", { name: "Solved solo" }).click();
   await expect(page.getByText("1 / 1 complete")).toBeVisible();
 
   // Seed a distinct active guest session with its own recorded outcome in cf-work-v2:conflictu

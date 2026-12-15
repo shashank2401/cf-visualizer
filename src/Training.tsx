@@ -1,4 +1,22 @@
-import {WorkspaceIndicators} from "./components/AppShell"
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from "./components/ui/popover";
+import { useQueryClient } from "@tanstack/react-query";
+import type { Overview } from "../server/api";
+import {
+  Scale,
+  Target,
+  TrendingUp,
+  Zap,
+  RotateCcw,
+  Trophy,
+  History,
+  ChevronDown,
+} from "lucide-react";
+import { isAssignmentCompleted } from "../server/workspace";
+import { WorkspaceIndicators } from "./components/AppShell";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -7,7 +25,6 @@ import {
   Eye,
   EyeOff,
   HardDrive,
-  Lock,
   Save,
   Sparkles,
   Trash2,
@@ -127,13 +144,7 @@ type Result = {
 };
 
 type RevFilter =
-  | "due"
-  | "retry"
-  | "upcoming"
-  | "bookmarks"
-  | "patterns"
-  | "mastered"
-  | "all";
+  "due" | "retry" | "upcoming" | "bookmarks" | "patterns" | "mastered" | "all";
 
 type ImportConflictState = {
   guestPayload: Workspace;
@@ -154,14 +165,14 @@ const defaults: Options = {
   mode: "Balanced",
 };
 
-const descriptions = [
-  "Mix familiar difficulty with targeted growth areas and a harder finish.",
-  "Target priority and relative topic gaps with topic-calibrated difficulty, falling back to diagnostic sets when none exist.",
-  "Raise the reference difficulty by 200, favoring established topics first.",
-  "Shorter fluency drills around 200 below baseline, excluding heavy problem types.",
-  "Return to unresolved attempts with incubation-aware prioritization.",
-  "Revisit unresolved official contest attempts (with labeled virtual fallback).",
-];
+const modeCards = [
+  [Scale, "Mix a warm-up, a target and a stretch."],
+  [Target, "Focus on topics holding you back."],
+  [TrendingUp, "Aim 200 points above your usual level."],
+  [Zap, "Build rhythm with shorter problems."],
+  [RotateCcw, "Revisit problems you left unsolved."],
+  [Trophy, "Finish missed contest problems."],
+] as const;
 
 function sessionBadgeVariant(
   state: WorkspaceSession["state"],
@@ -241,6 +252,7 @@ export default function Training({
       : 1;
   const v1Locked = serverWriter === 1 && existingSchema === 1;
 
+  const [switching, setSwitching] = useState(false);
   const activeSessions = getActiveSessions(doc);
   const activeSession = getActiveSession(doc);
   const plan =
@@ -327,7 +339,12 @@ export default function Training({
     try {
       const currentSchema = documentSchemaVersion(snapshot.document);
       const nextSchema = documentSchemaVersion(document);
-      if (!importGuest && serverWriter === 1 && currentSchema === 1 && nextSchema === 2) {
+      if (
+        !importGuest &&
+        serverWriter === 1 &&
+        currentSchema === 1 &&
+        nextSchema === 2
+      ) {
         throw Error(
           "Workspace V2 upgrades are disabled on this server. Incompatible V2 changes were not saved.",
         );
@@ -472,50 +489,39 @@ export default function Training({
 
   return (
     <div className="space-y-4">
-      <WorkspaceIndicators live={!!activeSession} due={queue.counts.dueRevisions}/>
-      {/* Workspace Storage & 7d Activity Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
-        <div className="flex items-start gap-2.5 min-w-0">
-          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted">
-            {user ? (
-              <Lock className="h-3.5 w-3.5 text-accent" />
-            ) : (
-              <HardDrive className="h-3.5 w-3.5" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg">
-              <span>{user ? "Private workspace" : "Guest workspace"}</span>
-            </div>
-            <p className="text-xs text-muted">
-              {user
-                ? "Saved to your account across devices."
-                : "Saved only in this browser. Other users of this browser can read it."}
-            </p>
-          </div>
-        </div>
+      <WorkspaceIndicators
+        live={!!activeSession}
+        due={queue.counts.dueRevisions}
+      />
 
-        <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
-          <Badge variant="default">
-            <strong className="text-fg">{progress.recent7d.completed}</strong>{" "}
-            completed
-          </Badge>
-          <span className="text-muted">
-            {progress.recent7d.independent} indep · {progress.recent7d.assisted}{" "}
-            assisted · {progress.recent7d.reviews} rev / 7d
-          </span>
-        </div>
-      </div>
+      {!user && (
+        <p className="flex items-center gap-2 text-xs text-muted">
+          <HardDrive size={15} />
+          Guest mode · Saved in this browser{" "}
+          <button
+            className="text-accent hover:underline"
+            onClick={() => window.dispatchEvent(new Event("cf-account-menu"))}
+          >
+            {identity.enabled ? "Sign in to sync" : "Storage info"}
+          </button>
+        </p>
+      )}
 
       {v1Locked && (
         <div
           role="status"
           className="rounded-lg border border-border bg-surface/70 px-4 py-2.5 text-xs text-fg"
         >
-          <strong>V1 compatibility mode:</strong> Workspace V2 upgrades are
-          currently disabled on this server. Only lossless V1 edits are enabled;
-          V2 outcomes, wrap-up reflections, bookmarks, and 4-grade SM-2 reviews
-          are temporarily disabled so no learning data is lost.
+          <details>
+            <summary>
+              V1 compatibility mode · Basic outcomes and two review grades are
+              available
+            </summary>
+            Workspace V2 upgrades are currently disabled on this server. Only
+            lossless V1 edits are enabled; V2 outcomes, wrap-up reflections,
+            bookmarks, and 4-grade SM-2 reviews are temporarily disabled so no
+            learning data is lost.
+          </details>
         </div>
       )}
 
@@ -544,13 +550,15 @@ export default function Training({
               <p className="text-muted">
                 Your upgraded workspace is preserved under{" "}
                 <span className="font-mono">{guestSourceKey}</span>. An older
-                tab or legacy storage key ({legacyDivergence.sources.join(", ")})
-                contains{" "}
-                {Object.keys(legacyDivergence.legacyOnlyNotes).length} legacy-only
-                note(s), {legacyDivergence.legacyOnlySessions.length} legacy-only
-                session(s), {legacyDivergence.conflictingNotes.length} conflicting
-                note(s), and {legacyDivergence.conflictingSessions.length}{" "}
-                conflicting session(s). Conflicting histories are never merged
+                tab or legacy storage key ({legacyDivergence.sources.join(", ")}
+                ) contains{" "}
+                {Object.keys(legacyDivergence.legacyOnlyNotes).length}{" "}
+                legacy-only note(s),{" "}
+                {legacyDivergence.legacyOnlySessions.length} legacy-only
+                session(s), {legacyDivergence.conflictingNotes.length}{" "}
+                conflicting note(s), and{" "}
+                {legacyDivergence.conflictingSessions.length} conflicting
+                session(s). Conflicting histories are never merged
                 automatically.
               </p>
               {legacyDivergence.conflictingNotes.length > 0 && (
@@ -603,111 +611,121 @@ export default function Training({
       )}
 
       {/* Optional Multi-Key Guest Data Import Banner (RV-01, RV-05, RV-07) */}
-      {user && importPreview && !imported && importPreview.hasAnyData && (() => {
-        const legacyNoteCount = Object.keys(importPreview.legacyOnlyNotes).length;
-        const legacySessionCount = importPreview.legacyOnlySessions.length;
-        const hasLegacyOnly = legacyNoteCount > 0 || legacySessionCount > 0;
-        const blockedByStage1V2 =
-          serverWriter === 1 &&
-          existingSchema === 1 &&
-          importPreview.primarySchema === 2;
-
-        async function startGuestImport() {
-          if (!importPreview || !snapshot) return;
-          fail("");
-          let payload: Workspace;
-          try {
-            payload = buildGuestImportDocument(
-              importPreview,
-              includeLegacyOnly,
-            );
-          } catch (e) {
-            fail((e as Error).message);
-            return;
-          }
-          if (
+      {user &&
+        importPreview &&
+        !imported &&
+        importPreview.hasAnyData &&
+        (() => {
+          const legacyNoteCount = Object.keys(
+            importPreview.legacyOnlyNotes,
+          ).length;
+          const legacySessionCount = importPreview.legacyOnlySessions.length;
+          const hasLegacyOnly = legacyNoteCount > 0 || legacySessionCount > 0;
+          const blockedByStage1V2 =
             serverWriter === 1 &&
             existingSchema === 1 &&
-            documentSchemaVersion(payload) === 2
-          ) {
-            fail(
-              "Local guest workspace uses format V2 and cannot be imported into a V1 cloud workspace while V2 upgrades are disabled. Your local copy was preserved.",
-            );
-            return;
-          }
-          const cloudIds = new Set(doc.sessions.map((s) => s.id));
-          const cloudActiveList = getActiveSessions(doc);
-          const guestAddedActive = payload.sessions.filter(
-            (s) => !cloudIds.has(s.id) && s.state === "Active",
-          );
-          if (
-            guestAddedActive.length > 0 &&
-            cloudActiveList.length + guestAddedActive.length > 1 &&
-            cloudActiveList.length > 0
-          ) {
-            setImportConflict({
-              guestPayload: payload,
-              cloudActive: cloudActiveList[0],
-              guestActive: guestAddedActive[0],
-            });
-            return;
-          }
-          await write(payload, true);
-        }
+            importPreview.primarySchema === 2;
 
-        return (
-          <div className="space-y-2 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-xs text-fg">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1">
-                <span>
-                  Import local notes and sessions for{" "}
-                  <span className="font-mono font-medium">{h}</span>? Existing
-                  cloud entries win. Original browser copies stay on this device.
-                </span>
-                {hasLegacyOnly && (
-                  <label className="flex items-center gap-2 text-[11px] text-fg-secondary cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeLegacyOnly}
-                      onChange={(e) => setIncludeLegacyOnly(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[var(--accent-solid)]"
-                    />
-                    <span>
-                      Include {legacyNoteCount} legacy-only note(s)
-                      {legacySessionCount > 0
-                        ? ` and ${legacySessionCount} legacy-only session(s)`
-                        : ""}{" "}
-                      from {importPreview.legacySources.join(", ")} (may include
-                      items removed from newer local storage)
-                    </span>
-                  </label>
-                )}
-                {importPreview.malformedKeys.length > 0 && (
-                  <p className="text-[11px] text-warning">
-                    Skipped malformed local key(s):{" "}
-                    {importPreview.malformedKeys.join(", ")}.
-                  </p>
-                )}
-                {blockedByStage1V2 && (
-                  <p className="text-[11px] text-warning">
-                    This local workspace uses format V2 and cannot be imported
-                    into a V1 cloud workspace until V2 upgrades are enabled.
-                    Your local copy remains safe on this device.
-                  </p>
-                )}
+          async function startGuestImport() {
+            if (!importPreview || !snapshot) return;
+            fail("");
+            let payload: Workspace;
+            try {
+              payload = buildGuestImportDocument(
+                importPreview,
+                includeLegacyOnly,
+              );
+            } catch (e) {
+              fail((e as Error).message);
+              return;
+            }
+            if (
+              serverWriter === 1 &&
+              existingSchema === 1 &&
+              documentSchemaVersion(payload) === 2
+            ) {
+              fail(
+                "Local guest workspace uses format V2 and cannot be imported into a V1 cloud workspace while V2 upgrades are disabled. Your local copy was preserved.",
+              );
+              return;
+            }
+            const cloudIds = new Set(doc.sessions.map((s) => s.id));
+            const cloudActiveList = getActiveSessions(doc);
+            const guestAddedActive = payload.sessions.filter(
+              (s) => !cloudIds.has(s.id) && s.state === "Active",
+            );
+            if (
+              guestAddedActive.length > 0 &&
+              cloudActiveList.length + guestAddedActive.length > 1 &&
+              cloudActiveList.length > 0
+            ) {
+              setImportConflict({
+                guestPayload: payload,
+                cloudActive: cloudActiveList[0],
+                guestActive: guestAddedActive[0],
+              });
+              return;
+            }
+            await write(payload, true);
+          }
+
+          return (
+            <div className="space-y-2 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-xs text-fg">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <span>
+                    Import {importPreview.primaryDoc?.sessions.length ?? 0}{" "}
+                    sessions and{" "}
+                    {Object.keys(importPreview.primaryDoc?.notes ?? {}).length}{" "}
+                    notes from this device for{" "}
+                    <span className="font-mono font-medium">{h}</span>? Existing
+                    cloud entries win. Original browser copies stay on this
+                    device.
+                  </span>
+                  {hasLegacyOnly && (
+                    <label className="flex items-center gap-2 text-[11px] text-fg-secondary cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeLegacyOnly}
+                        onChange={(e) => setIncludeLegacyOnly(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[var(--accent-solid)]"
+                      />
+                      <span>
+                        Include {legacyNoteCount} legacy-only note(s)
+                        {legacySessionCount > 0
+                          ? ` and ${legacySessionCount} legacy-only session(s)`
+                          : ""}{" "}
+                        from {importPreview.legacySources.join(", ")} (may
+                        include items removed from newer local storage)
+                      </span>
+                    </label>
+                  )}
+                  {importPreview.malformedKeys.length > 0 && (
+                    <p className="text-[11px] text-warning">
+                      Skipped malformed local key(s):{" "}
+                      {importPreview.malformedKeys.join(", ")}.
+                    </p>
+                  )}
+                  {blockedByStage1V2 && (
+                    <p className="text-[11px] text-warning">
+                      This local workspace uses format V2 and cannot be imported
+                      into a V1 cloud workspace until V2 upgrades are enabled.
+                      Your local copy remains safe on this device.
+                    </p>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || blockedByStage1V2}
+                  onClick={() => void startGuestImport()}
+                >
+                  Import guest data
+                </Button>
               </div>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || blockedByStage1V2}
-                onClick={() => void startGuestImport()}
-              >
-                Import guest data
-              </Button>
             </div>
-          </div>
-        );
-      })()}
+          );
+        })()}
 
       {user &&
         importPreview &&
@@ -726,10 +744,7 @@ export default function Training({
 
       {/* Explicit Active-Session Import Conflict Resolution Dialog (RV-05) */}
       {user && importConflict && (
-        <Dialog
-          open
-          onOpenChange={(open) => !open && setImportConflict(null)}
-        >
+        <Dialog open onOpenChange={(open) => !open && setImportConflict(null)}>
           <DialogContent aria-label="Resolve active session conflict">
             <DialogHeader>
               <div className="flex items-center gap-2 text-xs font-medium text-warning">
@@ -738,11 +753,11 @@ export default function Training({
               </div>
               <DialogTitle>Choose which active session to keep</DialogTitle>
               <DialogDescription>
-                Both your cloud workspace ({importConflict.cloudActive.settings.mode})
-                and local guest workspace ({importConflict.guestActive.settings.mode})
-                have different active sessions. Only one session can be active
-                at a time. Both sessions and all recorded outcomes will be
-                preserved.
+                Both your cloud workspace (
+                {importConflict.cloudActive.settings.mode}) and local guest
+                workspace ({importConflict.guestActive.settings.mode}) have
+                different active sessions. Only one session can be active at a
+                time. Both sessions and all recorded outcomes will be preserved.
               </DialogDescription>
             </DialogHeader>
             <div className="mt-4 space-y-2 text-xs">
@@ -762,7 +777,8 @@ export default function Training({
                   await write(resolvedGuest, true);
                 }}
               >
-                Keep cloud session active &amp; import guest session as Abandoned
+                Keep cloud session active &amp; import guest session as
+                Abandoned
               </Button>
               <Button
                 size="sm"
@@ -788,7 +804,8 @@ export default function Training({
                   if (result.ok) mark(true);
                 }}
               >
-                Abandon cloud session (keep outcomes) &amp; keep guest session active
+                Abandon cloud session (keep outcomes) &amp; keep guest session
+                active
               </Button>
               <Button
                 size="sm"
@@ -806,6 +823,17 @@ export default function Training({
       <fieldset disabled={busy} className="min-w-0 border-0 p-0 m-0 space-y-4">
         {section === "today" ? (
           <TodayPanel
+            doc={doc}
+            zone={zone}
+            evidence={ready ? evidence : undefined}
+            onStart={async (s) => {
+              const result = await mutate(() =>
+                v1Locked
+                  ? startV1Session(doc as WorkspaceV1, s.id, Date.now())
+                  : startSession(doc, s.id, Date.now()),
+              );
+              if (result.ok) openPlan(s);
+            }}
             nextSession={nextSession}
             queue={queue}
             progress={progress}
@@ -851,7 +879,10 @@ export default function Training({
                         "retry",
                         `Retry reminders (${queue.counts.retryReminders})`,
                       ],
-                      ["upcoming", `Upcoming (${queue.counts.upcomingRevisions})`],
+                      [
+                        "upcoming",
+                        `Upcoming (${queue.counts.upcomingRevisions})`,
+                      ],
                       ["bookmarks", `Bookmarks (${queue.counts.bookmarks})`],
                       ["patterns", "Mistake patterns"],
                       ["mastered", `Mastered (${queue.counts.mastered})`],
@@ -898,8 +929,9 @@ export default function Training({
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/30 bg-accent-soft px-3.5 py-2 text-xs text-fg">
                     <span>
                       Today&apos;s focus batch shows the{" "}
-                      <strong>{queue.focusBatch.length}</strong> highest-priority
-                      due revisions ({queue.remainingDue.length} more queued).
+                      <strong>{queue.focusBatch.length}</strong>{" "}
+                      highest-priority due revisions (
+                      {queue.remainingDue.length} more queued).
                     </span>
                     <Button
                       size="xs"
@@ -1032,34 +1064,58 @@ export default function Training({
                     <Badge variant={sessionBadgeVariant(plan.state)}>
                       {plan.state}
                     </Badge>
-                    <Badge variant="outline" className="font-mono text-[10px]">
+                    <Badge variant="outline" className="text-xs">
                       {plan.settings.mode}
                     </Badge>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Saved sessions"
-                      value={plan.id}
-                      onChange={(e) => select(e.target.value)}
-                      className="h-8 max-w-full rounded-md border border-border bg-card-elevated px-2.5 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
-                    >
-                      {doc.sessions.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {new Date(s.created).toLocaleString(undefined, {
-                            timeZone: zone,
-                          })}{" "}
-                          · {s.settings.mode} · {s.state}
-                        </option>
-                      ))}
-                    </select>
+                    <Popover open={switching} onOpenChange={setSwitching}>
+                      <PopoverTrigger asChild>
+                        <Button size="sm">
+                          <History size={14} />
+                          Saved sessions
+                          <ChevronDown size={13} />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        collisionPadding={10}
+                        className="max-h-80 overflow-auto"
+                      >
+                        {doc.sessions.map((s) => (
+                          <button
+                            key={s.id}
+                            aria-pressed={s.id === plan.id}
+                            onClick={() => {
+                              select(s.id);
+                              setSwitching(false);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg p-3 text-left text-xs hover:bg-surface aria-pressed:bg-accent-soft"
+                          >
+                            <span>
+                              <strong>{s.settings.mode}</strong>
+                              <br />
+                              {new Date(s.created).toLocaleDateString(
+                                undefined,
+                                { timeZone: zone },
+                              )}
+                            </span>
+                            <Badge variant={sessionBadgeVariant(s.state)}>
+                              {s.state}
+                            </Badge>
+                            {s.items.filter(isAssignmentCompleted).length}/
+                            {s.items.length}
+                          </button>
+                        ))}
+                      </PopoverContent>
+                    </Popover>
                     <Button
                       size="xs"
                       variant="ghost"
                       onClick={() => setConfirmDeleteOpen(true)}
+                      aria-label="Delete session"
                       className="text-muted hover:text-negative"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Delete session
                     </Button>
                   </div>
                 </CardHeader>
@@ -1268,6 +1324,26 @@ function Generator({
     ...(drill.topic ? { mode: "Balanced" as const } : {}),
     ...drill,
   });
+  const [advanced, setAdvanced] = useState(
+    !!(options.target || options.min || options.max !== 5000 || options.fresh),
+  );
+  const zone = useContext(Clock);
+  const client = useQueryClient();
+  const cached = client.getQueryData<Overview>([
+    h + "/overview?" + new URLSearchParams({ zone }),
+    publicVersion,
+  ]);
+  const topics =
+    cached?.stats.assessment.topics
+      .filter(
+        (t) =>
+          t.status === "priority_weakness" ||
+          t.status === "relative_weakness" ||
+          t.status === "stale",
+      )
+      .slice(0, 3) ?? [];
+  const conflict = !!getActiveSession(doc);
+  const preview = useRef<HTMLDivElement>(null);
   const [signalEpoch] = useState(() => Date.now());
   const relevantInputKey = useMemo(() => {
     try {
@@ -1356,6 +1432,9 @@ function Generator({
       ) {
         resultBindingRef.current = capturedInputKey;
         show(data);
+        requestAnimationFrame(() =>
+          preview.current?.scrollIntoView({ block: "nearest" }),
+        );
       }
     } catch (e) {
       if (
@@ -1365,10 +1444,7 @@ function Generator({
         tell((e as Error).message);
       }
     } finally {
-      if (
-        !controller.signal.aborted &&
-        request.current === controller
-      ) {
+      if (!controller.signal.aborted && request.current === controller) {
         request.current = null;
         setLoading(false);
       }
@@ -1381,7 +1457,7 @@ function Generator({
     void generate(next);
   }
 
-  async function plan() {
+  async function plan(start = false) {
     if (!result) return;
     if (resultBindingRef.current !== latestInputKeyRef.current) {
       resultBindingRef.current = null;
@@ -1414,7 +1490,9 @@ function Generator({
         return;
       }
     } catch (e) {
-      tell((e as Error).message || "Unable to verify exclusions before saving.");
+      tell(
+        (e as Error).message || "Unable to verify exclusions before saving.",
+      );
       return;
     }
 
@@ -1435,18 +1513,25 @@ function Generator({
         );
       }
       if (v1Locked) {
-        return workspaceV1.parse({
+        const updated = workspaceV1.parse({
           ...(doc as WorkspaceV1),
           settings: options,
           sessions: [s, ...(doc as WorkspaceV1).sessions],
         });
+        return start ? startV1Session(updated, s.id, Date.now()) : updated;
       }
       const base = upgradeToV2(doc);
-      return { ...base, settings: options, sessions: [s, ...base.sessions] };
+      const updated = {
+        ...base,
+        settings: options,
+        sessions: [s, ...base.sessions],
+      };
+      return start ? startSession(updated, s.id, Date.now()) : updated;
     });
     if (res.ok) {
       resultBindingRef.current = null;
       select(s.id);
+      window.scrollTo(0, 0);
       show(undefined);
     }
   }
@@ -1458,13 +1543,14 @@ function Generator({
       <Card>
         <CardHeader className="flex-wrap">
           <div>
-            <CardTitle>Build a practice session</CardTitle>
+            <CardTitle className="text-lg">Build a practice session</CardTitle>
             <CardDescription>
-              {descriptions[modes.indexOf(options.mode)]}
+              Choose a goal. Difficulty adjusts to your public history and
+              practice feedback.
             </CardDescription>
           </div>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            Adaptive · spoiler-safe
+          <Badge variant="outline" className="text-xs">
+            Tags hidden
           </Badge>
         </CardHeader>
 
@@ -1473,114 +1559,177 @@ function Generator({
             disabled={loading}
             className="min-w-0 border-0 p-0 m-0 space-y-4"
           >
-            {/* Mode Selector */}
             <div
-              className="flex flex-wrap gap-1.5"
+              className="grid grid-cols-2 gap-3 sm:grid-cols-3"
               role="group"
               aria-label="Practice mode"
             >
-              {modes.map((m) => {
-                const active = options.mode === m;
+              {modes.map((m, i) => {
+                const [Icon, copy] = modeCards[i];
                 return (
-                  <Button
+                  <button
                     key={m}
-                    size="sm"
-                    variant={active ? "primary" : "default"}
-                    aria-pressed={active}
+                    aria-label={m}
+                    aria-pressed={options.mode === m}
                     onClick={() => change({ mode: m })}
+                    className="rounded-xl border border-border p-3 text-left hover:border-accent/60 aria-pressed:border-accent aria-pressed:bg-accent-soft sm:p-4"
                   >
-                    {m}
-                  </Button>
+                    <span className="flex items-center gap-2 text-sm font-semibold">
+                      <Icon className="text-accent" size={17} />
+                      {m}
+                      <span
+                        className={
+                          "ml-auto hidden size-3 rounded-full border sm:block " +
+                          (options.mode === m
+                            ? "border-4 border-accent"
+                            : "border-border-strong")
+                        }
+                      />
+                    </span>
+                    <span className="mt-2 block text-xs leading-relaxed text-muted">
+                      {copy}
+                    </span>
+                  </button>
                 );
               })}
             </div>
-
-            {/* Configuration Grid */}
             <form
-              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+              className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
                 void generate();
               }}
             >
-              {(
-                [
-                  ["target", "Rating goal", 0, 5000],
-                  ["min", "Min difficulty", 0, 5000],
-                  ["max", "Max difficulty", 800, 5000],
-                  ["count", "Problems", 1, 12],
-                  ["minutes", "Minutes", 10, 600],
-                ] as const
-              ).map(([k, label, min, max]) => (
-                <label key={k} className="space-y-1 text-xs text-muted">
-                  <span className="block font-medium text-fg-secondary">
-                    {label}
-                  </span>
-                  <Input
-                    type="number"
-                    min={min}
-                    max={max}
-                    value={options[k] || ""}
-                    placeholder="Auto"
-                    required={min > 0}
-                    onChange={(e) => change({ [k]: Number(e.target.value) })}
-                    className="h-8 font-mono text-xs"
-                  />
-                </label>
-              ))}
-
-              <label className="space-y-1 text-xs text-muted">
-                <span className="block font-medium text-fg-secondary">
-                  Preferred topic
+              <div className="grid items-start gap-4 md:grid-cols-[1.3fr_1fr]">
+                <div className="space-y-1">
+                  <p className="eyebrow">
+                    Session length · {options.count} problems
+                  </p>
+                  <div className="segments">
+                    {[30, 60, 90, 120].map((minutes, i) => (
+                      <button
+                        type="button"
+                        className="max-sm:!px-1"
+                        key={minutes}
+                        aria-pressed={
+                          options.minutes === minutes && options.count === i + 2
+                        }
+                        onClick={() => change({ minutes, count: i + 2 })}
+                      >
+                        {minutes}m · {i + 2}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  {" "}
+                  <label className="space-y-1 text-xs text-muted">
+                    <span className="block font-medium text-fg-secondary">
+                      Preferred topic
+                    </span>
+                    <Input
+                      placeholder="Any tag"
+                      maxLength={60}
+                      value={options.topic}
+                      onChange={(e) =>
+                        change({ topic: e.target.value.toLowerCase() })
+                      }
+                      className="h-8 font-mono text-xs"
+                    />
+                  </label>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {topics.map((t) => (
+                      <Button
+                        size="xs"
+                        key={t.tag}
+                        variant="ghost"
+                        onClick={() => change({ topic: t.tag })}
+                      >
+                        {t.tag}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <details
+                open={advanced}
+                onToggle={(e) => setAdvanced(e.currentTarget.open)}
+                className="rounded-lg bg-surface/60 p-3 text-xs text-muted"
+              >
+                <summary>Fine-tune difficulty &amp; filters</summary>
+                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {" "}
+                  {(
+                    [
+                      ["target", "Rating goal", 0, 5000],
+                      ["min", "Min difficulty", 0, 5000],
+                      ["max", "Max difficulty", 800, 5000],
+                      ["count", "Problems", 1, 12],
+                      ["minutes", "Minutes", 10, 600],
+                    ] as const
+                  ).map(([k, label, min, max]) => (
+                    <label key={k} className="space-y-1 text-xs text-muted">
+                      <span className="block font-medium text-fg-secondary">
+                        {label}
+                      </span>
+                      <Input
+                        type="number"
+                        min={min}
+                        max={max}
+                        value={
+                          k === "max" && options[k] === 5000
+                            ? ""
+                            : options[k] || ""
+                        }
+                        placeholder={k === "max" ? "No limit" : "Auto"}
+                        required={min > 0 && k !== "max"}
+                        onChange={(e) =>
+                          change({
+                            [k]:
+                              k === "max" && !e.target.value
+                                ? 5000
+                                : Number(e.target.value),
+                          })
+                        }
+                        className="h-8 font-mono text-xs"
+                      />
+                    </label>
+                  ))}
+                  <label className="flex items-center gap-2 self-end pb-1.5 text-xs font-medium text-fg cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={options.fresh}
+                      onChange={(e) => change({ fresh: e.target.checked })}
+                      className="h-4 w-4 rounded border-border accent-[var(--accent-solid)]"
+                    />
+                    <span>Fresh only</span>
+                  </label>
+                </div>
+                <p className="mt-3">
+                  Allow 20 minutes per problem, or 10 for Speed. Your filters
+                  stay in place even if fewer problems fit.
+                </p>
+              </details>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted">
+                  Up to {options.count} problems · {options.minutes} min
                 </span>
-                <Input
-                  placeholder="Any tag"
-                  maxLength={60}
-                  value={options.topic}
-                  onChange={(e) =>
-                    change({ topic: e.target.value.toLowerCase() })
-                  }
-                  className="h-8 font-mono text-xs"
-                />
-              </label>
-
-              <label className="flex items-center gap-2 self-end pb-1.5 text-xs font-medium text-fg cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={options.fresh}
-                  onChange={(e) => change({ fresh: e.target.checked })}
-                  className="h-4 w-4 rounded border-border accent-[var(--accent-solid)]"
-                />
-                <span>Fresh only</span>
-              </label>
-
-              <div className="flex items-end">
                 <Button
                   type="submit"
                   variant="primary"
-                  size="sm"
                   disabled={options.min > options.max}
-                  className="w-full"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles size={15} />
                   {loading ? "Generating…" : "Generate session"}
                 </Button>
               </div>
             </form>
-
             {options.min > options.max && (
               <p role="alert" className="text-xs text-negative">
                 Minimum must not exceed maximum.
               </p>
             )}
           </fieldset>
-
-          <p className="text-[11px] text-muted">
-            Auto uses public rating, V2 skill assessment, and prior session
-            feedback (never stacking global and topic shifts). Budget allows one
-            slot per 20 minutes (10 for Speed). Explicit filters are never
-            relaxed silently.
-          </p>
 
           {staleNotice && (
             <div
@@ -1595,116 +1744,98 @@ function Generator({
       </Card>
 
       {/* Generated Session Preview */}
-      {result && (
-        <Card>
-          <CardHeader className="flex-wrap">
-            <div>
-              <CardTitle>
-                Generated recommendations ({result.items.length})
-              </CardTitle>
-              <CardDescription>
-                Tags stay hidden until you explicitly reveal them.
-              </CardDescription>
-            </div>
-            {result.items.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="default"
-                  onClick={() => toggle((v) => !v)}
-                >
-                  {reveal ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                  {reveal ? "Hide tags" : "Reveal tags & evidence"}
-                </Button>
-                <Button size="sm" variant="primary" onClick={plan}>
-                  <Save className="h-3.5 w-3.5" />
-                  Save session
-                </Button>
+      <div ref={preview} className="scroll-mt-20 scroll-mb-24">
+        {result && (
+          <Card>
+            <CardHeader className="flex-wrap">
+              <div>
+                <CardTitle>Recommended set ({result.items.length})</CardTitle>
+                <CardDescription>
+                  Tags stay hidden until you explicitly reveal them.
+                </CardDescription>
               </div>
-            )}
-          </CardHeader>
-
-          <CardContent className="space-y-3">
-            {!result.catalog && (
-              <div className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-fg">
-                Catalog unavailable. Only previously seen attempts can appear.
-              </div>
-            )}
-
-            {result.fallbackApplied && (
-              <div className="rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-fg">
-                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-accent">
-                  Tier {result.fallbackApplied.tier} ·{" "}
-                  {result.fallbackApplied.label}
-                </span>
-                <span className="mx-1.5 text-muted">—</span>
-                <span>{result.fallbackApplied.reason}</span>
-              </div>
-            )}
-
-            {result.items.length > 0 && result.items.length < options.count && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
-                <span>
-                  {diag?.explanation ||
-                    `Found ${result.items.length} of ${options.count} within your filters and time budget.`}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {diag?.suggestedActions.map((act) => (
-                    <Button
-                      key={act.label}
-                      size="xs"
-                      onClick={() => applyRecovery(act.patch)}
-                    >
-                      {act.label}
-                    </Button>
-                  ))}
+              {result.items.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => change(defaults)}
+                    size="sm"
+                    variant="default"
+                    onClick={() => toggle((v) => !v)}
                   >
-                    Reset filters
+                    {reveal ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                    {reveal ? "Hide tags" : "Reveal tags & evidence"}
+                  </Button>
+                  {!conflict && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => void plan(true)}
+                    >
+                      Save &amp; Start
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant={conflict ? "primary" : "default"}
+                    aria-label="Save session for later"
+                    onClick={() => void plan()}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save session for later
                   </Button>
                 </div>
-              </div>
-            )}
+              )}
+            </CardHeader>
 
-            {!result.items.length ? (
-              <div className="space-y-3">
-                <EmptyState
-                  title="No matching problems found"
-                  description={
-                    diag?.explanation ||
-                    "Try widening your difficulty range, switching mode, or unchecking Fresh only."
-                  }
-                  action={
-                    <div className="flex flex-wrap items-center justify-center gap-2">
+            <CardContent className="space-y-3">
+              {!result.catalog && (
+                <div className="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-fg">
+                  Catalog unavailable. Only previously seen attempts can appear.
+                </div>
+              )}
+              {result.fallbackApplied && (
+                <div className="rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-fg">
+                  <span className="text-xs font-semibold text-accent">
+                    {result.fallbackApplied.label}
+                  </span>
+                  <span className="mx-1.5 text-muted">—</span>
+                  <span>{result.fallbackApplied.reason}</span>
+                </div>
+              )}
+              {result.items.length > 0 &&
+                result.items.length < options.count && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
+                    <span>
+                      {diag?.explanation ||
+                        `Found ${result.items.length} of ${options.count} within your filters and time budget.`}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {diag?.suggestedActions.map((act) => (
                         <Button
                           key={act.label}
-                          size="sm"
-                          variant="primary"
+                          size="xs"
                           onClick={() => applyRecovery(act.patch)}
                         >
                           {act.label}
                         </Button>
                       ))}
                       <Button
-                        size="sm"
-                        variant="default"
+                        size="xs"
+                        variant="ghost"
                         onClick={() => change(defaults)}
                       >
                         Reset filters
                       </Button>
                     </div>
-                  }
-                />
-                {diag && (
-                  <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-md border border-border bg-surface/40 px-3 py-2 font-mono text-[11px] text-muted">
+                  </div>
+                )}
+              {diag && (
+                <details>
+                  <summary className="eyebrow">See filter counts</summary>
+                  <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-md border border-border bg-surface/40 px-3 py-2 text-xs text-muted">
                     <span>Pool {diag.poolSize}</span>
                     <span>·</span>
                     <span>Unsolved {diag.afterCompletionExclusion}</span>
@@ -1717,118 +1848,144 @@ function Generator({
                     <span>·</span>
                     <span>Time slots {diag.timeBudgetSlots}</span>
                   </div>
-                )}
-              </div>
-            ) : (
-              <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
-                {result.items.map((item, idx) => {
-                  const { p, role } = item;
-                  const pid = problemId(p);
-                  const isSaved = !!doc.notes[pid];
-                  const itemRevealed = reveal || !!revealedItems[pid];
-                  const displaySummary = item.publicSummary ?? item.summary;
-                  const displayTags = item.spoiler?.tags ?? p.tags;
-                  const displayWhy = item.spoiler?.rationale ?? item.why;
-                  const showTierBadge =
-                    Boolean(item.tierLabel) && item.tierLabel !== role;
-                  return (
-                    <div
-                      key={pid}
-                      className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-3"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge
-                            variant="accent"
-                            className="font-mono text-[10px]"
-                          >
-                            {role}
-                          </Badge>
-                          <RatingPill rating={p.rating} />
-                          {showTierBadge && (
-                            <Badge
-                              variant="outline"
-                              className="font-mono text-[10px]"
-                            >
-                              {item.tierLabel}
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="text-sm">
-                          <ProblemLink p={p} showExternal />
-                        </div>
-                        <p className="text-xs text-muted">{displaySummary}</p>
-                        {itemRevealed && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted">
-                            <span className="font-mono text-[11px] text-fg-secondary">
-                              {displayTags.join(", ")}
-                            </span>
-                            <span>·</span>
-                            <span>{displayWhy}</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        {!reveal && (
+                </details>
+              )}{" "}
+              {!result.items.length ? (
+                <div className="space-y-3">
+                  <EmptyState
+                    title="No matching problems found"
+                    description={
+                      diag?.explanation ||
+                      "Try widening your difficulty range, switching mode, or unchecking Fresh only."
+                    }
+                    action={
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {diag?.suggestedActions.map((act) => (
                           <Button
-                            size="xs"
-                            variant="ghost"
-                            aria-label={
-                              itemRevealed
-                                ? `Hide tags for problem ${idx + 1}`
-                                : `Reveal tags for problem ${idx + 1}`
-                            }
-                            onClick={() =>
-                              setRevealedItems((prev) => ({
-                                ...prev,
-                                [pid]: !prev[pid],
-                              }))
-                            }
+                            key={act.label}
+                            size="sm"
+                            variant="primary"
+                            onClick={() => applyRecovery(act.patch)}
                           >
-                            {itemRevealed ? (
-                              <EyeOff className="h-3.5 w-3.5" />
-                            ) : (
-                              <Eye className="h-3.5 w-3.5" />
-                            )}
+                            {act.label}
                           </Button>
-                        )}
+                        ))}
                         <Button
                           size="sm"
-                          variant={isSaved ? "secondary" : "default"}
-                          disabled={isSaved || v1Locked}
-                          title={
-                            v1Locked && !isSaved
-                              ? "Bookmarks require Workspace V2 upgrades to be enabled"
-                              : undefined
-                          }
-                          onClick={() =>
-                            void mutate(() =>
-                              addBookmark(doc, p as Problem, Date.now()),
-                            )
-                          }
+                          variant="default"
+                          onClick={() => change(defaults)}
                         >
-                          {isSaved ? (
-                            <>
-                              <BookmarkCheck className="h-3.5 w-3.5 text-positive" />
-                              Bookmarked
-                            </>
-                          ) : (
-                            <>
-                              <BookmarkPlus className="h-3.5 w-3.5" />
-                              + Bookmark
-                            </>
-                          )}
+                          Reset filters
                         </Button>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+                  {result.items.map((item, idx) => {
+                    const { p, role } = item;
+                    const pid = problemId(p);
+                    const isSaved = !!doc.notes[pid];
+                    const itemRevealed = reveal || !!revealedItems[pid];
+                    const displaySummary = item.publicSummary ?? item.summary;
+                    const displayTags = item.spoiler?.tags ?? p.tags;
+                    const displayWhy = item.spoiler?.rationale ?? item.why;
+                    const showTierBadge =
+                      Boolean(item.tierLabel) && item.tierLabel !== role;
+                    return (
+                      <div
+                        key={pid}
+                        className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="accent" className="text-xs">
+                              {role}
+                            </Badge>
+                            <RatingPill rating={p.rating} />
+                            {showTierBadge && (
+                              <Badge variant="outline" className="text-xs">
+                                {item.tierLabel}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="text-sm">
+                            <ProblemLink p={p} showExternal />
+                          </div>
+                          <p className="text-xs text-muted">{displaySummary}</p>
+                          {itemRevealed && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted">
+                              <span className="font-mono text-[11px] text-fg-secondary">
+                                {displayTags.join(", ")}
+                              </span>
+                              <span>·</span>
+                              <span>{displayWhy}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {!reveal && (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              aria-label={
+                                itemRevealed
+                                  ? `Hide tags for problem ${idx + 1}`
+                                  : `Reveal tags for problem ${idx + 1}`
+                              }
+                              onClick={() =>
+                                setRevealedItems((prev) => ({
+                                  ...prev,
+                                  [pid]: !prev[pid],
+                                }))
+                              }
+                            >
+                              {itemRevealed ? (
+                                <EyeOff className="h-3.5 w-3.5" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant={isSaved ? "secondary" : "default"}
+                            disabled={isSaved || v1Locked}
+                            title={
+                              v1Locked && !isSaved
+                                ? "Bookmarks require Workspace V2 upgrades to be enabled"
+                                : undefined
+                            }
+                            onClick={() =>
+                              void mutate(() =>
+                                addBookmark(doc, p as Problem, Date.now()),
+                              )
+                            }
+                          >
+                            {isSaved ? (
+                              <>
+                                <BookmarkCheck className="h-3.5 w-3.5 text-positive" />
+                                Bookmarked
+                              </>
+                            ) : (
+                              <>
+                                <BookmarkPlus className="h-3.5 w-3.5" />+
+                                Bookmark
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+      </div>
     </div>
   );
 }

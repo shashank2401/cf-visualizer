@@ -10,6 +10,7 @@ import {
   Lightbulb,
   Pencil,
   Play,
+  MoreHorizontal,
   SkipForward,
   Undo2,
   X,
@@ -51,7 +52,8 @@ function outcomeBadge(item: WorkspaceAssignment): {
   variant: "positive" | "warning" | "negative" | "outline" | "accent";
 } | null {
   const cls = classifyAssignment(item);
-  if (cls === "independent") return { label: "Independent", variant: "positive" };
+  if (cls === "independent")
+    return { label: "Independent", variant: "positive" };
   if (cls === "hint") return { label: "Hinted", variant: "warning" };
   if (cls === "editorial") return { label: "Editorial", variant: "warning" };
   if (cls === "unknown_completed")
@@ -151,8 +153,41 @@ export function SessionRunner({
         </div>
       )}
 
+      {/* Session Lifecycle Controls */}
+      {!closed && (
+        <div className="flex flex-wrap items-center gap-2">
+          {!s.started ? (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={Boolean(conflictingActive)}
+              onClick={() => void onStart()}
+            >
+              <Play className="h-3.5 w-3.5" />
+              Start practice
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={v1Locked}
+                title={
+                  v1Locked
+                    ? "Wrap-up reflections and selective queuing require Workspace V2 upgrades to be enabled"
+                    : undefined
+                }
+                onClick={() => setWrapUpOpen(true)}
+              >
+                <ClipboardCheck className="h-3.5 w-3.5" />
+                Wrap up & finish
+              </Button>
+            </>
+          )}
+        </div>
+      )}
       {/* Progress Bar & Elapsed Timer */}
-      <div className="space-y-2 rounded-md border border-border bg-surface/50 px-3.5 py-2.5">
+      <div className="hero-wash space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2 font-mono">
             <span className="font-semibold text-fg">
@@ -162,10 +197,14 @@ export function SessionRunner({
               <span className="text-negative">· {stuckCount} stuck</span>
             )}
           </div>
-          <span className="inline-flex items-center gap-1.5 font-mono text-muted">
+          <Badge variant="outline">Tags hidden</Badge>
+          <span
+            title="Elapsed time includes breaks"
+            className="inline-flex items-center gap-1.5 font-mono text-sm text-fg"
+          >
             <ClockIcon className="h-3.5 w-3.5" />
-            {Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed ·{" "}
-            {s.settings.minutes} min budget
+            {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")} /{" "}
+            {s.settings.minutes}m
           </span>
         </div>
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
@@ -174,11 +213,6 @@ export function SessionRunner({
             style={{ width: `${pct}%` }}
           />
         </div>
-        <p className="text-[11px] text-muted">
-          Elapsed time includes breaks. Public Codeforces acceptances are
-          observations only and never auto-confirmed—choose how you actually
-          solved each item.
-        </p>
       </div>
 
       {/* Session Problem List */}
@@ -191,11 +225,11 @@ export function SessionRunner({
           const isEditing = !v1Locked && editingIndex === i;
 
           return (
-            <div key={pid} className="space-y-2.5 bg-card px-3.5 py-3">
+            <div key={pid} className="space-y-3 bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-[min(220px,100%)] flex-1 space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="accent" className="font-mono text-[10px]">
+                    <Badge variant="accent" className="text-xs">
                       {item.role}
                     </Badge>
                     <RatingPill rating={item.p.rating} />
@@ -203,7 +237,7 @@ export function SessionRunner({
                       <Badge variant="outline">Previously solved</Badge>
                     )}
                     {item.solveMinutes !== undefined && (
-                      <Badge variant="outline" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="text-xs">
                         {item.solveMinutes}m
                       </Badge>
                     )}
@@ -260,7 +294,7 @@ export function SessionRunner({
                         </>
                       )}
                     </>
-                  ) : !closed && s.started ? (
+                  ) : !closed && s.started && (!acCandidate || v1Locked) ? (
                     v1Locked ? (
                       <>
                         {onRecordV1 && (
@@ -315,19 +349,19 @@ export function SessionRunner({
                       <>
                         <Button
                           size="xs"
-                          variant="default"
+                          variant="primary"
                           onClick={() =>
                             void onRecordOutcome(i, {
                               outcome: "solved_independent",
                             })
                           }
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5 text-positive" />
-                          Mark solved
+                          <CheckCircle2 className="h-3.5 w-3.5 " />
+                          Solved solo
                         </Button>
                         <Button
                           size="xs"
-                          variant="default"
+                          variant="ghost"
                           onClick={() =>
                             void onRecordOutcome(i, { outcome: "solved_hint" })
                           }
@@ -337,7 +371,7 @@ export function SessionRunner({
                         </Button>
                         <Button
                           size="xs"
-                          variant="default"
+                          variant="ghost"
                           onClick={() =>
                             void onRecordOutcome(i, {
                               outcome: "solved_editorial",
@@ -349,7 +383,7 @@ export function SessionRunner({
                         </Button>
                         <Button
                           size="xs"
-                          variant="default"
+                          variant="ghost"
                           onClick={() =>
                             void onRecordOutcome(i, {
                               outcome: "attempted_stuck",
@@ -359,38 +393,65 @@ export function SessionRunner({
                           <HelpCircle className="h-3.5 w-3.5 text-negative" />
                           Stuck
                         </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() =>
-                            void onRecordOutcome(i, { outcome: "skipped" })
-                          }
-                        >
-                          <SkipForward className="h-3.5 w-3.5" />
-                          Skip
-                        </Button>
                       </>
                     )
                   ) : null}
 
-                  {!closed && (
-                    <select
-                      aria-label={"Difficulty feedback " + (i + 1)}
-                      value={item.feedback ?? ""}
-                      onChange={(e) =>
-                        void onPatchMeta(i, {
-                          feedback: e.target.value as WorkspaceAssignment["feedback"],
-                        })
-                      }
-                      className="h-7 rounded-md border border-border bg-card-elevated px-2 text-xs text-fg focus-visible:border-accent focus-visible:outline-none cursor-pointer"
-                    >
-                      <option value="" disabled>
-                        Feedback
-                      </option>
-                      <option value="Hard">Hard</option>
-                      <option value="Right">Right</option>
-                      <option value="Easy">Easy</option>
-                    </select>
+                  {!closed && s.started && (
+                    <details open={!!badge || isEditing} className="group">
+                      <summary
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-surface group-open:hidden"
+                        aria-label={"More options " + (i + 1)}
+                      >
+                        <MoreHorizontal size={16} />
+                      </summary>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {!badge && !acCandidate && !v1Locked && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              void onRecordOutcome(i, { outcome: "skipped" })
+                            }
+                          >
+                            <SkipForward size={14} /> Skip
+                          </Button>
+                        )}
+                        <div
+                          role="group"
+                          aria-label={"Difficulty feedback " + (i + 1)}
+                          className="segments"
+                        >
+                          {(["Easy", "Right", "Hard"] as const).map(
+                            (feedback) => (
+                              <button
+                                key={feedback}
+                                type="button"
+                                aria-pressed={item.feedback === feedback}
+                                onClick={() =>
+                                  void onPatchMeta(i, { feedback })
+                                }
+                              >
+                                {feedback}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                        {!badge && (
+                          <button
+                            className="text-muted"
+                            aria-label="Close options"
+                            onClick={(e) =>
+                              e.currentTarget
+                                .closest("details")
+                                ?.removeAttribute("open")
+                            }
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </details>
                   )}
                 </div>
               </div>
@@ -401,7 +462,7 @@ export function SessionRunner({
                   <span>
                     {v1Locked
                       ? "Public AC detected — confirm V1 Public AC (assistance classification requires V2):"
-                      : "Public AC detected — confirm how you solved this problem:"}
+                      : "Accepted on Codeforces! How did you solve it?"}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {v1Locked ? (
@@ -439,7 +500,7 @@ export function SessionRunner({
                             })
                           }
                         >
-                          Independent
+                          Solo
                         </Button>
                         <Button
                           size="xs"
@@ -505,9 +566,13 @@ export function SessionRunner({
                           Legacy completion (unknown assistance)
                         </option>
                       )}
-                      <option value="solved_independent">Solved independently</option>
+                      <option value="solved_independent">
+                        Solved independently
+                      </option>
                       <option value="solved_hint">Solved with hint</option>
-                      <option value="solved_editorial">Solved with editorial</option>
+                      <option value="solved_editorial">
+                        Solved with editorial
+                      </option>
                       <option value="attempted_stuck">Attempted · stuck</option>
                       <option value="skipped">Skipped</option>
                     </select>
@@ -552,7 +617,8 @@ export function SessionRunner({
                   </label>
                   <label className="space-y-1 sm:col-span-3">
                     <span className="block text-[11px] font-medium text-muted">
-                      Short takeaway (optional, max {MAX_REFLECTION_LENGTH} chars, saved to journal if queued)
+                      Short takeaway (optional, max {MAX_REFLECTION_LENGTH}{" "}
+                      chars, saved to journal if queued)
                     </span>
                     <Input
                       maxLength={MAX_REFLECTION_LENGTH}
@@ -586,45 +652,18 @@ export function SessionRunner({
         })}
       </div>
 
-      {/* Session Lifecycle Controls */}
       {!closed && (
-        <div className="flex flex-wrap items-center gap-2">
-          {!s.started ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          {!!s.started && (
             <Button
               size="sm"
-              variant="primary"
-              disabled={Boolean(conflictingActive)}
-              onClick={() => void onStart()}
+              variant={v1Locked ? "primary" : "ghost"}
+              onClick={() => void onFinish(undefined)}
             >
-              <Play className="h-3.5 w-3.5" />
-              Start practice
+              <Check className="h-3.5 w-3.5" />
+              {v1Locked ? "Finish session" : "Finish without wrap-up"}
             </Button>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={v1Locked}
-                title={
-                  v1Locked
-                    ? "Wrap-up reflections and selective queuing require Workspace V2 upgrades to be enabled"
-                    : undefined
-                }
-                onClick={() => setWrapUpOpen(true)}
-              >
-                <ClipboardCheck className="h-3.5 w-3.5" />
-                Wrap up & finish
-              </Button>
-              <Button
-                size="sm"
-                variant={v1Locked ? "primary" : "default"}
-                onClick={() => void onFinish(undefined)}
-              >
-                <Check className="h-3.5 w-3.5" />
-                Finish session
-              </Button>
-            </>
-          )}
+          )}{" "}
           <Button size="sm" variant="ghost" onClick={() => void onAbandon()}>
             Abandon
           </Button>
@@ -709,7 +748,9 @@ function WrapUpDialog({
         })),
       );
       if (!res.ok) {
-        setDialogError(res.error || "Could not complete wrap-up. Please retry.");
+        setDialogError(
+          res.error || "Could not complete wrap-up. Please retry.",
+        );
       }
     } finally {
       setSubmitting(false);
@@ -767,32 +808,40 @@ function WrapUpDialog({
                 </div>
 
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <label className="space-y-1">
-                    <span className="block text-[11px] text-muted">
-                      Queue action
-                    </span>
-                    <select
-                      aria-label={`Queue action ${i + 1}`}
-                      disabled={submitting}
-                      value={row.enqueue}
-                      onChange={(e) =>
-                        setDrafts((prev) =>
-                          prev.map((d, idx) =>
-                            idx === i
-                              ? { ...d, enqueue: e.target.value as EnqueueTarget }
-                              : d,
-                          ),
-                        )
-                      }
-                      className="h-8 w-full rounded-md border border-border bg-card-elevated px-2 text-xs text-fg"
+                  <div className="space-y-1 sm:col-span-2">
+                    <p className="eyebrow">After practice</p>
+                    <div
+                      className="segments"
+                      role="group"
+                      aria-label={"Queue action " + (i + 1)}
                     >
-                      <option value="none">Do not queue</option>
-                      <option value="revision">Add to Revision</option>
-                      <option value="retry">Add to Retry reminders</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[11px] text-muted">
+                      {(["none", "revision", "retry"] as EnqueueTarget[]).map(
+                        (enqueue, k) => (
+                          <button
+                            key={enqueue}
+                            className="max-sm:!px-1"
+                            disabled={submitting}
+                            aria-pressed={row.enqueue === enqueue}
+                            onClick={() =>
+                              setDrafts((prev) =>
+                                prev.map((d, idx) =>
+                                  idx === i ? { ...d, enqueue } : d,
+                                ),
+                              )
+                            }
+                          >
+                            {
+                              ["Skip queue", "Add to revision", "Add to retry"][
+                                k
+                              ]
+                            }
+                          </button>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="block text-xs text-muted">
                       Mistake category (optional)
                     </span>
                     <select
@@ -833,12 +882,18 @@ function WrapUpDialog({
                     }
                     className="h-8 text-xs"
                   />
-                  {overLimit && (
-                    <p className="text-[11px] text-negative">
+                  {
+                    <p
+                      className={
+                        overLimit
+                          ? "text-xs text-negative"
+                          : "text-right text-xs text-muted"
+                      }
+                    >
                       {row.reflection.length} / {MAX_REFLECTION_LENGTH}{" "}
                       characters
                     </p>
-                  )}
+                  }
                 </div>
               </div>
             );

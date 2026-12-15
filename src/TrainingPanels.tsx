@@ -1,3 +1,10 @@
+import { useEffect, useState } from "react";
+import { calendar, shift } from "./calendar";
+import { detectPublicAcCandidate, type EvidenceMap } from "../server/learning";
+import {
+  isAssignmentCompleted,
+  type WorkspaceAssignment,
+} from "../server/workspace";
 import {
   ArrowRight,
   Award,
@@ -17,7 +24,11 @@ import type {
   PartitionedRevisionQueue,
   TrainingProgress,
 } from "../server/learning";
-import { classifyAssignment, type Workspace, type WorkspaceSession } from "../server/workspace";
+import {
+  classifyAssignment,
+  type Workspace,
+  type WorkspaceSession,
+} from "../server/workspace";
 import { navigate } from "./lib/utils";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -43,7 +54,74 @@ function pct(value: number | null): string {
   return value === null ? "—" : `${Math.round(value * 100)}%`;
 }
 
+function Elapsed({ start }: { start: number }) {
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    const id = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const elapsed = Math.max(0, Math.floor((now - start) / 1000));
+  return (
+    <span className="font-mono text-base font-semibold text-fg">
+      {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
+    </span>
+  );
+}
+function Week({ doc, zone }: { doc: Workspace; zone: string }) {
+  const day = calendar(zone),
+    now = Date.now();
+  const days = Array.from({ length: 7 }, (_, i) =>
+    shift(day(now / 1000), i - 6),
+  );
+  const counts = days.map(() => 0);
+  function add(at: number) {
+    if (at <= 0 || at > now) return;
+    const i = days.indexOf(day(at / 1000));
+    if (i >= 0) counts[i]++;
+  }
+  for (const session of doc.sessions)
+    for (const item of session.items as WorkspaceAssignment[])
+      if (isAssignmentCompleted(item))
+        add(
+          item.recordedAt ??
+            item.done ??
+            session.ended ??
+            session.started ??
+            session.created,
+        );
+  for (const note of Object.values(doc.notes))
+    for (const review of note.reviews ?? []) add(review.at);
+  return (
+    <div className="mt-5 flex justify-between gap-2">
+      {days.map((d, i) => (
+        <div
+          key={d}
+          className="flex flex-1 flex-col items-center gap-2 text-xs text-muted"
+          aria-label={d + " · " + counts[i] + " solves and reviews"}
+          title={d + " · " + counts[i] + " solves and reviews"}
+        >
+          <div className="flex h-20 w-full max-w-9 items-end overflow-hidden rounded-lg bg-surface">
+            <div
+              className="w-full rounded-lg bg-accent"
+              style={{
+                height: (counts[i] / Math.max(1, ...counts)) * 100 + "%",
+              }}
+            />
+          </div>
+          {new Date(d).toLocaleDateString("en-US", {
+            weekday: "short",
+            timeZone: "UTC",
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
 export function TodayPanel({
+  doc,
+  zone,
+  evidence,
+  onStart,
   nextSession,
   queue,
   progress,
@@ -51,6 +129,10 @@ export function TodayPanel({
   onOpenPlan,
   onOpenRevision,
 }: {
+  doc: Workspace;
+  zone: string;
+  evidence?: EvidenceMap;
+  onStart: (s: WorkspaceSession) => Promise<void>;
   nextSession: WorkspaceSession | undefined;
   queue: PartitionedRevisionQueue;
   progress: TrainingProgress;
@@ -73,201 +155,200 @@ export function TodayPanel({
     ? nextSession.items.filter((i) => classifyAssignment(i) === "stuck").length
     : 0;
 
+  const due = queue.counts.dueRevisions,
+    week = progress.recent7d;
+  const live = nextSession?.state === "Active";
+  const top = mistakes.byCategory[0];
+  const candidates =
+    nextSession?.items.filter((i) =>
+      detectPublicAcCandidate(nextSession, i, evidence),
+    ).length ?? 0;
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      {/* Priority 1: Active / Planned / Suggested Practice */}
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            {nextSession ? `${nextSession.state} session` : "Next practice"}
-          </CardTitle>
-          <CardDescription>
-            {nextSession
-              ? "Continue your current training block before starting another."
-              : "Generate a calibrated set from your public history and training feedback."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <p className="text-sm text-muted">
-            {nextSession
-              ? `${nextSession.settings.mode} · ${nextDone} of ${nextSession.items.length} complete${nextStuck > 0 ? ` · ${nextStuck} stuck` : ""} · ${nextSession.settings.minutes} min budget`
-              : "Build a set from your public history and saved practice feedback."}
+    <div className="grid gap-5 sm:grid-cols-2">
+      <section className="hero-wash relative isolate col-span-full flex flex-wrap items-center justify-between gap-6 overflow-hidden p-6 sm:p-8">
+        <svg
+          className="pointer-events-none absolute right-0 -z-10 h-full w-1/2 text-accent opacity-[.14]"
+          viewBox="0 0 500 180"
+          preserveAspectRatio="none"
+          fill="none"
+          aria-hidden="true"
+        >
+          {Array.from({ length: 21 }, (_, i) => (
+            <path
+              key={i}
+              d={`M0 ${205 + i * 4} C210 ${170 - i * 14} 245 ${300 - i * 8} 520 ${28 - i * 6}`}
+              stroke="currentColor"
+            />
+          ))}
+        </svg>
+        <div className="space-y-3">
+          <p className="flex items-center gap-2 text-sm font-semibold text-accent">
+            <Sparkles size={16} />
+            Your next move
           </p>
-          <Button variant="primary" onClick={() => onOpenPlan(nextSession)}>
-            <Play className="h-4 w-4" />
-            {nextSession?.state === "Active"
-              ? "Resume session"
-              : nextSession
-                ? "Open planned session"
-                : "Plan practice"}
-          </Button>
-        </CardContent>
-      </Card>
-
-      {/* Priority 2: Revision & Retry Reminders */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Revision & retry queue</CardTitle>
-          <CardDescription>
-            Spaced recall for solved problems and separate retry reminders for
-            unresolved attempts.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge
-              variant={queue.counts.dueRevisions > 0 ? "warning" : "positive"}
-              className="font-mono"
-            >
-              {queue.counts.dueRevisions} revision due
-            </Badge>
-            <Badge
-              variant={queue.counts.dueRetries > 0 ? "warning" : "outline"}
-              className="font-mono"
-            >
-              {queue.counts.dueRetries} retry due
-            </Badge>
-            <Badge variant="outline" className="font-mono">
-              {queue.counts.upcomingRevisions} upcoming
-            </Badge>
-            <Badge variant="outline" className="font-mono">
-              {queue.counts.bookmarks} bookmarks
-            </Badge>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              onClick={() =>
-                onOpenRevision(
-                  queue.counts.dueRevisions > 0
-                    ? "due"
-                    : queue.counts.retryReminders > 0
-                      ? "retry"
-                      : "all",
-                )
-              }
-            >
-              <CalendarClock className="h-4 w-4" />
-              {queue.counts.dueRevisions > 0
-                ? "Review due problems"
-                : queue.counts.dueRetries > 0
-                  ? "Open retry reminders"
-                  : "Open journal"}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Priority 3: Recent 7-day Learning Activity */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Flame className="h-4 w-4 text-accent" />
-            Recent activity (7d)
-          </CardTitle>
-          <CardDescription>
-            Recorded outcomes in your active workspace over the past 7 days.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-md border border-border bg-surface/50 px-3 py-2">
-              <div className="font-mono text-base font-semibold text-fg">
-                {progress.recent7d.independent}
-              </div>
-              <div className="text-muted">Independent solves</div>
+          <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            {nextSession
+              ? (live ? "Continue your " : "Start your ") +
+                nextSession.settings.mode +
+                " session"
+              : due
+                ? "Recall " + due + " key " + (due === 1 ? "idea" : "ideas")
+                : "Build a balanced practice set"}
+          </h2>
+          {nextSession ? (
+            <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
+              <span className="flex gap-1">
+                {nextSession.items.map((item, i) => (
+                  <span
+                    key={i}
+                    className={
+                      "size-3 rounded-full border " +
+                      (isAssignmentCompleted(item)
+                        ? "border-accent bg-accent"
+                        : "border-border-strong bg-card")
+                    }
+                  />
+                ))}
+              </span>
+              {nextDone} of {nextSession.items.length} solved{" "}
+              {nextStuck ? " · " + nextStuck + " stuck" : ""}
+              <span>
+                {live && nextSession.started ? (
+                  <>
+                    <Elapsed start={nextSession.started} /> /{" "}
+                  </>
+                ) : null}
+                {nextSession.settings.minutes} min
+              </span>
+              {candidates > 0 && (
+                <Badge variant="accent">{candidates} to confirm</Badge>
+              )}
             </div>
-            <div className="rounded-md border border-border bg-surface/50 px-3 py-2">
-              <div className="font-mono text-base font-semibold text-fg">
-                {progress.recent7d.assisted}
-              </div>
-              <div className="text-muted">Hint / editorial</div>
-            </div>
-            <div className="rounded-md border border-border bg-surface/50 px-3 py-2">
-              <div className="font-mono text-base font-semibold text-fg">
-                {progress.recent7d.stuck}
-              </div>
-              <div className="text-muted">Unresolved stuck</div>
-            </div>
-            <div className="rounded-md border border-border bg-surface/50 px-3 py-2">
-              <div className="font-mono text-base font-semibold text-fg">
-                {progress.recent7d.reviews}
-              </div>
-              <div className="text-muted">Recall reviews</div>
-            </div>
-          </div>
-          {progress.recent7d.unknownLegacy > 0 && (
-            <p className="text-[11px] text-muted">
-              Plus {progress.recent7d.unknownLegacy} legacy solve
-              {progress.recent7d.unknownLegacy === 1 ? "" : "s"} with unknown
-              assistance method.
+          ) : (
+            <p className="text-sm text-muted">
+              {due
+                ? "Allow about " + 2 * due + " minutes for your due reviews."
+                : "Start at your level, then stretch with a harder problem."}
             </p>
           )}
-        </CardContent>
-      </Card>
-
-      {/* Priority 4: Recurring Mistake Insight */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-accent" />
-            Mistake focus
-          </CardTitle>
-          <CardDescription>
-            Surfaces recurring mistake categories once enough reflections are
-            recorded.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {mistakes.sufficientEvidence && mistakes.byCategory.length > 0 ? (
+        </div>
+        <Button
+          size="lg"
+          variant="primary"
+          onClick={() =>
+            nextSession
+              ? live
+                ? onOpenPlan(nextSession)
+                : void onStart(nextSession)
+              : due
+                ? onOpenRevision("due")
+                : navigate("/training/practice?mode=Balanced")
+          }
+        >
+          <Play size={15} />
+          {nextSession
+            ? live
+              ? "Resume session"
+              : "Start practice"
+            : due
+              ? "Start Focus Review"
+              : "Plan balanced practice"}
+          <ArrowRight size={15} />
+        </Button>
+      </section>
+      <section className="panel flex flex-col gap-4 p-5 sm:p-6">
+        <h2 className="flex items-center gap-2 font-semibold">
+          <CalendarClock size={18} className="text-accent" />
+          Review queue
+          <Badge className="ml-auto" variant={due ? "warning" : "positive"}>
+            {due ? due + " due" : "All caught up"}
+          </Badge>
+        </h2>
+        <p className="text-sm text-muted">
+          {due
+            ? "Test your memory before revealing your notes."
+            : "No recalls due. Open your journal to revisit saved problems."}
+        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted">
+          <button
+            className="text-accent hover:underline"
+            onClick={() => onOpenRevision("retry")}
+          >
+            {queue.counts.retryReminders} retry reminders ·{" "}
+            {queue.counts.dueRetries} due
+          </button>
+          <span>
+            {queue.counts.upcomingRevisions} upcoming · {queue.counts.bookmarks}{" "}
+            bookmarks
+          </span>
+        </div>
+        <Button
+          className="mt-auto"
+          onClick={() => onOpenRevision(due ? "due" : "all")}
+        >
+          {due ? "Review due problems" : "Open journal"}
+        </Button>
+      </section>
+      <section className="panel p-5 sm:p-6">
+        <h2 className="flex items-center gap-2 font-semibold">
+          <Flame size={18} className="text-warning" />
+          7-day momentum <Badge className="ml-auto">Journal</Badge>
+        </h2>
+        <p className="mt-3 text-sm text-muted">
+          {week.independent} solved solo · {week.assisted} with help ·{" "}
+          {week.reviews} reviewed
+          {week.unknownLegacy
+            ? " · " + week.unknownLegacy + " unknown assistance"
+            : ""}
+        </p>
+        <Week doc={doc} zone={zone} />
+      </section>
+      <section className="panel col-span-full flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Mistake focus</h2>
+          {mistakes.sufficientEvidence && top ? (
+            <p className="text-sm text-muted">
+              {top.category} · {top.recentCount} in 30 days · {top.priorCount}{" "}
+              in the previous 30 days
+            </p>
+          ) : (
             <>
-              <div className="space-y-1.5 text-xs">
-                {mistakes.byCategory.slice(0, 3).map((m) => (
-                  <div
-                    key={m.category}
-                    className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface/40 px-2.5 py-1.5"
-                  >
-                    <span className="font-medium text-fg">{m.category}</span>
-                    <span className="font-mono text-[11px] text-muted">
-                      {m.recentCount} in 30d
-                      {m.priorCount > 0 ? ` (prev ${m.priorCount})` : ""}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {mistakes.topDrill && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => navigate(mistakes.topDrill!.drillPath)}
-                  >
-                    {mistakes.topDrill.label}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="default"
-                  onClick={() => onOpenRevision("patterns")}
-                >
-                  Inspect patterns
-                </Button>
+              <p className="text-sm text-muted">
+                Tag mistakes during wrap-up to see patterns.{" "}
+                {mistakes.totalClassifiedAll} of {mistakes.minRequired} logged.
+              </p>
+              <div className="h-1.5 overflow-hidden rounded-full bg-border">
+                <div
+                  className="h-full bg-coaching"
+                  style={{
+                    width:
+                      (mistakes.totalClassifiedAll / mistakes.minRequired) *
+                        100 +
+                      "%",
+                  }}
+                />
               </div>
             </>
-          ) : (
-            <p className="text-xs leading-relaxed text-muted">
-              Insufficient evidence ({mistakes.totalClassifiedAll} of{" "}
-              {mistakes.minRequired} classified mistakes logged). Tag mistakes
-              during session wrap-up or revision to unlock recurring pattern
-              drills.
-            </p>
           )}
-        </CardContent>
-      </Card>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => onOpenRevision("patterns")}>
+            View patterns
+          </Button>
+          {mistakes.topDrill && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => navigate(mistakes.topDrill!.drillPath)}
+            >
+              {mistakes.topDrill.label}
+            </Button>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
-
 export function MistakePatternsPanel({
   mistakes,
 }: {
@@ -285,9 +366,11 @@ export function MistakePatternsPanel({
         </CardHeader>
         <CardContent className="space-y-2 text-xs text-muted">
           <p>
-            Currently logged: <strong className="text-fg">{mistakes.totalClassifiedAll}</strong>{" "}
-            dated classified mistake{mistakes.totalClassifiedAll === 1 ? "" : "s"}{" "}
-            ({mistakes.totalClassifiedRecent} in the last 30 days,{" "}
+            Currently logged:{" "}
+            <strong className="text-fg">{mistakes.totalClassifiedAll}</strong>{" "}
+            dated classified mistake
+            {mistakes.totalClassifiedAll === 1 ? "" : "s"} (
+            {mistakes.totalClassifiedRecent} in the last 30 days,{" "}
             {mistakes.totalClassifiedPrior} in the prior 30 days).
           </p>
           {mistakes.undatedLegacyCount > 0 && (
@@ -396,8 +479,9 @@ export function MistakePatternsPanel({
                     </Badge>
                     <span className="font-medium text-fg">{pair.category}</span>
                     <span className="font-mono text-[11px] text-muted">
-                      {pair.weightedCount.toFixed(1)} weighted ({pair.problemCount}{" "}
-                      problem{pair.problemCount === 1 ? "" : "s"})
+                      {pair.weightedCount.toFixed(1)} weighted (
+                      {pair.problemCount} problem
+                      {pair.problemCount === 1 ? "" : "s"})
                     </span>
                   </div>
                   <Button
@@ -583,9 +667,9 @@ export function ProgressPanel({
           <div>
             <CardTitle>Session history · {doc.sessions.length}</CardTitle>
             <CardDescription>
-              {progress.sessions.completed} completed · {progress.sessions.active}{" "}
-              active · {progress.sessions.planned} planned ·{" "}
-              {progress.sessions.abandoned} abandoned
+              {progress.sessions.completed} completed ·{" "}
+              {progress.sessions.active} active · {progress.sessions.planned}{" "}
+              planned · {progress.sessions.abandoned} abandoned
             </CardDescription>
           </div>
           <Button size="sm" variant="primary" onClick={() => onOpenPlan()}>
@@ -597,7 +681,9 @@ export function ProgressPanel({
             <EmptyState
               title="No sessions saved yet"
               description="Save a practice set to track its status and completed problems here."
-              action={<Button onClick={() => onOpenPlan()}>Plan practice</Button>}
+              action={
+                <Button onClick={() => onOpenPlan()}>Plan practice</Button>
+              }
             />
           ) : (
             <ul className="divide-y divide-border">
@@ -626,22 +712,34 @@ export function ProgressPanel({
                           {s.state}
                         </Badge>
                         {ind > 0 && (
-                          <Badge variant="positive" className="font-mono text-[10px]">
+                          <Badge
+                            variant="positive"
+                            className="font-mono text-[10px]"
+                          >
                             {ind} indep
                           </Badge>
                         )}
                         {assisted > 0 && (
-                          <Badge variant="warning" className="font-mono text-[10px]">
+                          <Badge
+                            variant="warning"
+                            className="font-mono text-[10px]"
+                          >
                             {assisted} assisted
                           </Badge>
                         )}
                         {stuck > 0 && (
-                          <Badge variant="negative" className="font-mono text-[10px]">
+                          <Badge
+                            variant="negative"
+                            className="font-mono text-[10px]"
+                          >
                             {stuck} stuck
                           </Badge>
                         )}
                         {legacy > 0 && (
-                          <Badge variant="outline" className="font-mono text-[10px]">
+                          <Badge
+                            variant="outline"
+                            className="font-mono text-[10px]"
+                          >
                             {legacy} legacy
                           </Badge>
                         )}

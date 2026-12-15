@@ -153,6 +153,13 @@ export function AccountMenu() {
   const [message, setMessage] = useState("");
   const [confirm, setConfirm] = useState("");
   const [dangerOpen, setDangerOpen] = useState(false);
+  useEffect(() => {
+    function show() {
+      setOpen(true);
+    }
+    window.addEventListener("cf-account-menu", show);
+    return () => window.removeEventListener("cf-account-menu", show);
+  }, []);
   const failed = location.search.includes("signin=failed");
 
   useEffect(() => {

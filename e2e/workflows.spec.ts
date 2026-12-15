@@ -157,8 +157,8 @@ test("uses date boundaries, hides tags and resumes training", async ({
   await page.getByText("Save session").click();
   await page.getByText("Start practice").click();
   await page.reload();
-  await page.getByText("Mark solved").click();
-  await page.getByText("Finish session").click();
+  await page.getByText("Solved solo").click();
+  await page.getByText("Finish without wrap-up").click();
   await expect(page.getByText("1 / 1 complete")).toBeVisible();
 });
 test("redesigned controls: handle switcher, skill details, session delete dialog and revision filters", async ({
@@ -370,6 +370,7 @@ test("shows structured recommendation diagnostics with one-click recovery and pe
   await page.goto("/u/sample/practice");
   await page.getByRole("button", { name: "Confirm training handle" }).click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByText("Fine-tune difficulty").click();
   await page.getByLabel("Fresh only").check();
   await page.getByRole("button", { name: "Generate session" }).click();
   await expect(page.getByText(/conflicts with "Fresh only"/)).toBeVisible();
@@ -429,14 +430,15 @@ test("keeps public scouting out of guest training and requires an explicit per-i
   });
   await page.getByText("Start practice").click();
   await expect(
-    page.getByText("Public AC detected", { exact: false }),
+    page.getByText("Accepted on Codeforces!", { exact: false }),
   ).toBeVisible();
   await expect(page.getByText("0 / 1 complete")).toBeVisible();
-  await page.getByLabel("Difficulty feedback 1").selectOption("Hard");
+  await page.getByLabel("More options 1").click();
+  await page.getByLabel("Difficulty feedback 1").getByText("Hard").click();
   await page.getByRole("link", { name: "Today" }).click();
   await expect(page.getByText("Resume session")).toBeVisible();
   await page.getByText("Resume session").click();
-  await page.getByText("Finish session").click();
+  await page.getByText("Finish without wrap-up").click();
   await expect(page.getByText("0 / 1 complete")).toBeVisible();
   expect(trainingCalls).toEqual([
     "/api/sample/practice",
@@ -615,7 +617,7 @@ test("switching away from an active guest session cancels the old generation and
   expect((await request).postDataJSON().exclusions.openIds).toEqual([]);
   await page.goto("/u/sample/practice");
   await page.getByRole("button", { name: "Confirm switch" }).click();
-  await expect(page.getByText("Mark solved")).toBeVisible();
+  await expect(page.getByText("Solved solo")).toBeVisible();
   const retry = page.waitForRequest("**/api/sample/practice");
   await page.getByText("Generate session").click();
   expect((await retry).postDataJSON().exclusions.openIds).toEqual(["1/A"]);
@@ -626,7 +628,7 @@ test("switching away from an active guest session cancels the old generation and
   await page.reload();
   await expect(page.getByText("Previously solved")).toBeVisible();
   await expect(page.getByText("0 / 1 complete")).toBeVisible();
-  await page.getByRole("button", { name: "Independent" }).click();
+  await page.getByRole("button", { name: "Solo" }).click();
   await page.reload();
   await expect(page.getByText("1 / 1 complete")).toBeVisible();
   await expect(page.getByText("Independent", { exact: true })).toBeVisible();

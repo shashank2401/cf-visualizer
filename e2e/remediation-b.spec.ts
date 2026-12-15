@@ -453,7 +453,7 @@ test("RV-09: completing a stuck problem in a later session clears its retry remi
 
   // Mark problem solved independently and finish session without re-queuing
   await page.goto("/training/practice");
-  await page.getByRole("button", { name: "Mark solved" }).click();
+  await page.getByRole("button", { name: "Solved solo" }).click();
   await page.getByRole("button", { name: "Wrap up & finish" }).click();
   const dialog = page.getByRole("dialog", { name: "Session wrap-up" });
   await expect(dialog).toBeVisible();
@@ -548,7 +548,7 @@ test("RV-16: handles 500-note capacity cleanly on bookmark and wrap-up without u
   expect(pageErrors).toEqual([]);
 
   // 3. Deselecting queue action (Do not queue) succeeds cleanly
-  await dialog.getByLabel("Queue action 1").selectOption("none");
+  await dialog.getByLabel("Queue action 1").getByText("Skip queue").click();
   await dialog.getByRole("button", { name: "Confirm & complete" }).click();
   await expect(dialog).toHaveCount(0);
 
